@@ -7,6 +7,7 @@ import { designsApp } from '../access';
 import { designsWhenOpen } from '../designGate';
 import { api, ApiFailure, UNEXPECTED } from '../api/client';
 import { APPS_KEY } from '../apps/AppListPage';
+import { buildPath } from '../apps/buildPath';
 import { holdProps } from '../tables/hold';
 import { failureMessage } from '../tables/saveFailure';
 import { NotFound } from '../tables/TablePage';
@@ -373,7 +374,7 @@ function RunLog({ appId, focusHeading }: { appId: string; focusHeading: boolean 
 
   return (
     <section className="page run-log">
-      <Link className="back" to={`/apps/${seg(appId)}`}>Back to the app</Link>
+      <Link className="back" to={buildPath(appId)}>Back to Build</Link>
       <h1 ref={heading} tabIndex={-1}>Run log</h1>
       {first && !unauthenticated ? <p key={first.at} role="alert" className="form-alert">{failureMessage(first.error)}</p> : null}
       {stale ? <p key={stale.at} role="alert" className="form-alert">{`${RUNS_STALE} ${failureMessage(stale.error)}`}</p> : null}

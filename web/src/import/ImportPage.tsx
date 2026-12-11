@@ -1,6 +1,7 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import { useIsMutating, useQuery, useQueryClient } from '@tanstack/react-query';
+import { buildPath } from '../apps/buildPath';
 import { IMPORT_MESSAGES, linesText, type ImportView } from '@tabulary/shared/import';
 import { ApiFailure } from '../api/client';
 import { Page } from '../ui';
@@ -17,7 +18,7 @@ export const LOADING_IMPORT = 'Loading the import...';
 /** The way back from an import: to its table, or to its app for a new table. */
 export const backFrom = (view: ImportView): { to: string; label: string } => (view.target.kind === 'table'
   ? { to: `/tables/${encodeURIComponent(view.target.tableId)}`, label: `Back to ${view.target.tableName}` }
-  : { to: `/apps/${encodeURIComponent(view.appId)}`, label: 'Back to the app' });
+  : { to: buildPath(view.appId), label: 'Back to Build' });
 
 /** A read of the import the server refused in its own words (`forbidden`: the uploader's role may no longer add, say). */
 export const refusedRead = (err: unknown): err is ApiFailure => err instanceof ApiFailure && err.code === 'forbidden';

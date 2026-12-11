@@ -142,7 +142,7 @@ test('an automation deleted while it was being changed says so and can no longer
   await user.click(screen.getByRole('button', { name: 'Save' }));
   const alert = await screen.findByRole('alert');
   expect(alert).toHaveTextContent(AUTOMATION_DELETED);
-  expect(within(alert).getByRole('link', { name: 'Back to the app' })).toHaveAttribute('href', '/apps/app1');
+  expect(within(alert).getByRole('link', { name: 'Back to Build' })).toHaveAttribute('href', '/apps/app1/build');
   expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
   expect(screen.getByLabelText('On')).not.toBeChecked();
   first.unmount();
@@ -160,7 +160,7 @@ test('leaving with changes asks first; an automation turned off by its failures 
   expect(screen.getByText(RUN_MESSAGES.turnedOff)).toBeInTheDocument();
   await user.click(on);
   expect(screen.queryByText(RUN_MESSAGES.turnedOff)).not.toBeInTheDocument();
-  await user.click(screen.getByRole('link', { name: 'Back to the app' }));
+  await user.click(screen.getByRole('link', { name: 'Back to Build' }));
   const prompt = await screen.findByRole('alertdialog', { name: LEAVE_AUTOMATION });
   await user.click(within(prompt).getByRole('button', { name: 'Stay' }));
   expect(screen.getByRole('heading', { level: 1, name: 'Edit Close finished work orders' })).toBeInTheDocument();
@@ -189,7 +189,7 @@ test('a new automation: its table is chosen first and is fixed once the design h
   mockApi({ ...base, 'GET /api/apps/app1/tables': { body: [] } });
   renderApp(<App />, '/apps/app1/automations/new');
   expect(await screen.findByText(NO_TABLES)).toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'Back to the app' })).toHaveAttribute('href', '/apps/app1');
+  expect(screen.getByRole('link', { name: 'Back to Build' })).toHaveAttribute('href', '/apps/app1/build');
 });
 
 test('actions are added up to five, removed and moved, with focus on what the press leaves', async () => {
@@ -497,7 +497,7 @@ test('a new automation asks before leaving once its table is chosen', async () =
   renderApp(<App />, '/apps/app1/automations/new');
   const user = userEvent.setup();
   await user.selectOptions(await screen.findByLabelText('Table'), 'Loads');
-  await user.click(screen.getByRole('link', { name: 'Back to the app' }));
+  await user.click(screen.getByRole('link', { name: 'Back to Build' }));
   expect(await screen.findByRole('alertdialog', { name: LEAVE_AUTOMATION })).toBeInTheDocument();
 });
 
@@ -863,7 +863,7 @@ test('an automation opened again shows what is stored now, not what was read the
   renderApp(<App />, '/automations/au2/edit');
   const user = userEvent.setup();
   expect(await screen.findByLabelText('Automation name')).toHaveValue('Close finished work orders');
-  await user.click(screen.getByRole('link', { name: 'Back to the app' }));
+  await user.click(screen.getByRole('link', { name: 'Back to Build' }));
   await screen.findByRole('heading', { level: 2, name: 'Automations' });
   // Saved elsewhere meanwhile: renamed, turned off, a later version.
   const now = { ...closeDone, name: 'Close done', enabled: false, version: 9 };

@@ -17,7 +17,7 @@ test('the roles of an app with how many people hold each, App admin first, and t
   expect(screen.getByRole('link', { name: 'Edit Shop crew' })).toHaveAttribute('href', '/roles/role1/edit');
   expect(screen.getByRole('link', { name: 'New role' })).toHaveAttribute('href', '/apps/app1/roles/new');
   expect(screen.getByRole('link', { name: 'People' })).toHaveAttribute('href', '/apps/app1/people');
-  expect(screen.getByRole('link', { name: 'Back to Shop' })).toHaveAttribute('href', '/apps/app1');
+  expect(screen.getByRole('link', { name: 'Back to Build' })).toHaveAttribute('href', '/apps/app1/build');
   expect(within(lines[0]!).queryByRole('button')).toBeNull();
 });
 

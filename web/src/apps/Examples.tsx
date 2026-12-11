@@ -22,11 +22,11 @@ export function examplesUnsureText(left: number): string {
     + ` Press Remove to remove ${one ? 'it' : 'them'}.`;
 }
 
-/** The app page's part for a template's example records: shown only while the app has some. `landing` takes focus when the part goes. */
+/** The Build page's box for a template's example records: shown only while the app has some. `landing` takes focus when the part goes. */
 export function Examples({ appId, landing }: { appId: string; landing: RefObject<HTMLElement | null> }) {
   const queryClient = useQueryClient();
   const examples = useQuery({ queryKey: examplesKey(appId), queryFn: () => fetchExamples(appId) });
-  const introId = useId();
+  const headingId = useId();
   const button = useRef<HTMLButtonElement>(null);
   const confirm = useRef<HTMLButtonElement>(null);
   const [asking, setAsking] = useState(false);
@@ -121,9 +121,14 @@ export function Examples({ appId, landing }: { appId: string; landing: RefObject
   return (
     <div className="examples">
       {count > 0 ? (
-        <section className="examples-part" aria-labelledby={introId}>
-          <p id={introId}>{TEMPLATE_MESSAGES.intro}</p>
-          <button ref={button} type="button" onClick={() => { setError(null); setAsking(true); }}>Remove the example records</button>
+        <section className="build-box examples-part" aria-labelledby={headingId}>
+          <div className="build-head">
+            <h2 id={headingId}>Example records</h2>
+            <div className="build-actions">
+              <button ref={button} type="button" onClick={() => { setError(null); setAsking(true); }}>Remove the example records</button>
+            </div>
+          </div>
+          <p>{TEMPLATE_MESSAGES.intro}</p>
         </section>
       ) : null}
       <p role="status" className="examples-status">{said ? <span key={said.n}>{said.text}</span> : null}</p>

@@ -163,7 +163,7 @@ test('leaving a record with typed changes asks first; once saved it leaves witho
   window.dispatchEvent(saved);
   expect(saved.defaultPrevented).toBe(false);
   await user.click(screen.getByRole('link', { name: 'Back to tables' }));
-  expect(await screen.findByRole('button', { name: 'New table' })).toBeInTheDocument();
+  expect(await screen.findByRole('heading', { level: 1, name: 'Shop' })).toBeInTheDocument();
   expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
 });
 

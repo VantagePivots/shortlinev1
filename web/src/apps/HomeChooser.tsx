@@ -14,6 +14,7 @@ import { NotFound } from '../tables/TablePage';
 import { MoveButtons, Page } from '../ui';
 import { useDesignGate } from '../designGate';
 import { SAVED_HOME } from './AppPage';
+import { buildPath } from './buildPath';
 import { fetchHome, homeKey, saveHome } from './homeApi';
 
 export const LEAVE_HOME = 'Leave this page? The changes to the home page will be lost.';
@@ -28,7 +29,7 @@ export const APP_GONE = "This app no longer exists, so its home page can't be sa
 
 const LOADING = 'Loading reports...';
 const codeOf = (err: unknown) => (err instanceof ApiFailure ? err.code : null);
-const appPath = (appId: string) => `/apps/${encodeURIComponent(appId)}`;
+const appPath = buildPath;
 const sameList = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((id, n) => id === b[n]);
 /** Said beside Save once a re-read of the app's reports finds chosen ones gone: they leave this page's choice. */
 export const goneText = (names: readonly string[]) =>
@@ -297,7 +298,7 @@ function Chooser({ appId, appName, start, reports, focusHeading }: ChooserProps)
 
   return (
     <section className="page home-chooser">
-      <Link className="back" to={appPath(appId)}>{appName ? `Back to ${appName}` : 'Back to the app'}</Link>
+      <Link className="back" to={appPath(appId)}>Back to Build</Link>
       <h1 ref={heading} tabIndex={-1}>Choose reports</h1>
       {reports.length === 0 ? <p className="hint">{NO_APP_REPORTS}</p> : (
         <form noValidate onSubmit={(e) => { e.preventDefault(); void submit(); }}>

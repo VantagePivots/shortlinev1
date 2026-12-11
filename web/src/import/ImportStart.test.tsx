@@ -369,7 +369,7 @@ test('a new table from a file starts from the app: the same page, sent to the ap
   renderApp(<App />, '/apps/app1/import');
   const user = userEvent.setup();
   expect(await screen.findByRole('heading', { name: 'New table from a file' })).toBeInTheDocument();
-  expect(await screen.findByRole('link', { name: 'Back to Hauling' })).toHaveAttribute('href', '/apps/app1');
+  expect(await screen.findByRole('link', { name: 'Back to Build' })).toHaveAttribute('href', '/apps/app1/build');
   await user.upload(screen.getByLabelText('File'), file('Deliveries 2025.csv'));
   await user.click(screen.getByRole('button', { name: 'Upload' }));
   expect(FakeXhr.sent[0]!.url).toBe('/api/apps/app1/imports');
@@ -410,7 +410,7 @@ test('a read that fails is said with Try again, held while it reads again; a sec
   await vi.waitFor(() => expect(heading).toHaveFocus());
 });
 
-test('an import that is no longer kept says so with a way back; the table page and the app page each offer their way in', async () => {
+test('an import that is no longer kept says so with a way back; the table page and the Build page each offer their way in', async () => {
   mockApi({ ...base, 'GET /api/imports/imp1': { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } },
     'GET /api/tables/t12/records': { body: { items: [], nextCursor: null } }, 'GET /api/tables/t12/forms': { body: [] }, 'GET /api/tables/t12/reports': { body: [] },
     'GET /api/apps/app1/tables': { body: [loads] }, 'GET /api/apps/app1/forms': { body: [] }, 'GET /api/apps/app1/reports': { body: [] },
@@ -422,7 +422,7 @@ test('an import that is no longer kept says so with a way back; the table page a
   const table = renderApp(<App />, '/tables/t12');
   expect(await screen.findByRole('link', { name: 'Import records' })).toHaveAttribute('href', '/tables/t12/import');
   table.unmount();
-  renderApp(<App />, '/apps/app1');
+  renderApp(<App />, '/apps/app1/build');
   expect(await screen.findByRole('link', { name: 'New table from a file' })).toHaveAttribute('href', '/apps/app1/import');
 });
 

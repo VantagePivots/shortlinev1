@@ -56,7 +56,7 @@ export const NO_RECORDS_RULED = 'No records you can see.';
 export const NO_FIELDS = 'This table has no fields yet. Use Add field to make the first one.';
 export const NO_FIELDS_SEEN = 'This table has no fields yet.';
 
-export function RecordGrid({ table }: { table: TableDef }) {
+export function RecordGrid({ table, editing = false }: { table: TableDef; /** The table's page is open to change its fields: each column has its design menu. */ editing?: boolean }) {
   const fields = [...table.fields].sort((a, b) => a.position - b.position);
   const rights = rightsOf(table);
   const phone = usePhone();
@@ -454,7 +454,7 @@ export function RecordGrid({ table }: { table: TableDef }) {
   // Person cells pick from the app's people; the grid, not each cell, says while they are read and why they could not be.
   const picksPeople = !phone && fields.some((f) => f.type === 'user' && mayWrite(rights, f.id));
 
-  if (fields.length === 0) return <p className="hint">{rights.design ? NO_FIELDS : NO_FIELDS_SEEN}</p>;
+  if (fields.length === 0) return <p className="hint">{rights.design && editing ? NO_FIELDS : NO_FIELDS_SEEN}</p>;
 
   return (
     // A person field's cells pick from the people of the table's app.
@@ -509,7 +509,7 @@ export function RecordGrid({ table }: { table: TableDef }) {
                             {active ? <span aria-hidden="true">{activeSort.dir === 'asc' ? ' ▲' : ' ▼'}</span> : null}
                           </button>
                         )}
-                        {rights.design ? <FieldMenu field={field} table={table} /> : null}
+                        {rights.design && editing ? <FieldMenu field={field} table={table} /> : null}
                       </div>
                     </th>
                   );

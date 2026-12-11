@@ -6,6 +6,7 @@ import { ADMIN_ROLE_NAME } from '@tabulary/shared/roles';
 import { ApiFailure } from '../api/client';
 import { useAuth } from '../auth/AuthProvider';
 import { isSessionEnded } from '../auth/session';
+import { buildPath } from '../apps/buildPath';
 import { peopleKey } from '../people/api';
 import { holdProps } from '../tables/hold';
 import { failureMessage, mayGoThroughAgain, notSaved } from '../tables/saveFailure';
@@ -80,7 +81,7 @@ function People({ appId }: { appId: string }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const [lostSeen, setLostSeen] = useState(false);
   const gate = useDesignGate(appId, { title: 'People', focus: lostSeen });
-  const { design, app } = gate;
+  const { design } = gate;
   // Design routes: asked for only once the apps say the reader may design this app.
   const members = useQuery({ queryKey: membersKey(appId), queryFn: () => fetchMembers(appId), enabled: design });
   const roles = useQuery({ queryKey: rolesKey(appId), queryFn: () => fetchRoles(appId), enabled: design });
@@ -183,7 +184,7 @@ function People({ appId }: { appId: string }) {
 
   return (
     <section className="page people-page">
-      <Link className="back" to={`/apps/${encodeURIComponent(appId)}`}>{app ? `Back to ${app.name}` : 'Back to the app'}</Link>
+      <Link className="back" to={buildPath(appId)}>Back to Build</Link>
       <h1 ref={heading} tabIndex={-1}>People</h1>
       <p className="hint">{PEOPLE_HINT}</p>
       {design ? (

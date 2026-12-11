@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { TableDef } from '@tabulary/shared';
 import { rightsOf } from '../access';
 import { api, ApiFailure } from '../api/client';
+import { buildPath } from '../apps/buildPath';
 import { importStartPage } from '../import/api';
 import { AppScope } from '../people/api';
 import { FormAlert, Page, TextField } from '../ui';
@@ -87,6 +88,7 @@ export function TablePage() {
   const { tableId = '' } = useParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const [params] = useSearchParams();
   const [renaming, setRenaming] = useState(false);
   const [addingField, setAddingField] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -102,7 +104,7 @@ export function TablePage() {
       await Promise.all([queryClient.invalidateQueries({ queryKey: tablesKey(appId) }), formsOfDeletedTable(queryClient, { id, appId }),
         reportsOfDeletedTable(queryClient, { id, appId })]);
       deleted.current = id;
-      navigate(`/apps/${appId}`, { replace: true });
+      navigate(buildPath(appId), { replace: true });
     },
     onError: (err) => setDeleteError(err instanceof ApiFailure ? err.message : 'Something went wrong. Try again.'),
   });
@@ -135,6 +137,9 @@ export function TablePage() {
   const def = table.data;
   const rights = rightsOf(def);
   const holdsFiles = def.fields.some((f) => f.type === 'attachment');
+  // The page opened from Build to change the table's fields (`?fields=1`): only for someone who may design the table; for
+  // anyone else the query does nothing.
+  const editing = rights.design && params.get('fields') === '1';
 
   function askDelete() {
     setDeleteError(null);
@@ -143,36 +148,42 @@ export function TablePage() {
   return (
     <AppScope.Provider value={def.appId}>
       <section className="page wide">
-        <Link className="back" to={`/apps/${def.appId}`}>Back to tables</Link>
-        {rights.design && renaming ? (
+        <Link className="back" to={editing ? buildPath(def.appId) : `/apps/${def.appId}`}>{editing ? 'Back to Build' : 'Back to tables'}</Link>
+        {editing ? (
+          <div className="fields-notice">
+            <p>You are editing this table&apos;s fields.</p>
+            <Link className="button" to={buildPath(def.appId)}>Done</Link>
+          </div>
+        ) : null}
+        {editing && renaming ? (
           <RenameForm table={def} onDone={() => setRenaming(false)} />
         ) : (
           <div className="title-row">
             <h1>
-              {rights.design ? (
+              {editing ? (
                 <button type="button" className="title-button" aria-label={`Rename table ${def.name}`} onClick={() => setRenaming(true)}>{def.name}</button>
               ) : def.name}
             </h1>
           </div>
         )}
-        {rights.design || rights.add ? (
+        {editing || rights.add ? (
           <div className="actions toolbar">
-            {rights.design ? <button type="button" onClick={() => setAddingField(true)}>Add field</button> : null}
+            {editing ? <button type="button" onClick={() => setAddingField(true)}>Add field</button> : null}
             {rights.add ? <button type="button" className="primary" onClick={() => navigate(`/tables/${def.id}/records/new`)}>New record</button> : null}
             {rights.add ? <Link className="button" to={importStartPage({ tableId: def.id })}>Import records</Link> : null}
           </div>
         ) : null}
-        <RecordGrid key={def.id} table={def} />
-        {/* Without the right to add or to design, no form has anything to offer. */}
-        {rights.design || rights.add ? <FormsSection key={`forms-${def.id}`} table={def} /> : null}
+        <RecordGrid key={def.id} table={def} editing={editing} />
+        {/* Without the right to add, no form has anything to offer. */}
+        {rights.add ? <FormsSection key={`forms-${def.id}`} table={def} /> : null}
         <ReportsSection key={`reports-${def.id}`} table={def} />
-        {rights.design ? (
+        {editing ? (
           <div className="danger-zone">
             <button type="button" className="danger" onClick={askDelete}>Delete table</button>
           </div>
         ) : null}
 
-        {rights.design && addingField ? <AddFieldDialog tableId={def.id} appId={def.appId} onClose={() => setAddingField(false)} /> : null}
+        {editing && addingField ? <AddFieldDialog tableId={def.id} appId={def.appId} onClose={() => setAddingField(false)} /> : null}
         {deleting && holdsFiles ? (
           <ConfirmWithFilesDialog name={def.name} tableId={def.id} filesOf={(counts) => counts.total} busy={remove.isPending} error={deleteError}
             onConfirm={() => remove.mutate({ id: def.id, appId: def.appId })} onCancel={() => setDeleting(false)} />

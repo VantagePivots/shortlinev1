@@ -168,7 +168,7 @@ test('leaving with changes asks first', async () => {
   renderApp(<App />, '/reports/rp1/edit');
   const user = userEvent.setup();
   await user.type(await screen.findByLabelText('Report name'), '!');
-  await user.click(screen.getByRole('link', { name: 'Back to Work Orders' }));
+  await user.click(screen.getByRole('link', { name: 'Back to Build' }));
   expect(screen.getByRole('alertdialog', { name: 'Leave this page? The changes to this report will be lost.' })).toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'Stay' }));
   expect(screen.getByLabelText('Report name')).toHaveValue('Open work orders by machine!');

@@ -10,6 +10,7 @@ import { usePausedWords } from '../account/api';
 import { PausedDesignPage, designsWhenOpen } from '../designGate';
 import { api, ApiFailure, refusedByServer } from '../api/client';
 import { APPS_KEY } from '../apps/AppListPage';
+import { buildPath } from '../apps/buildPath';
 import { useAuth } from '../auth/AuthProvider';
 import { isSessionEnded } from '../auth/session';
 import { postFile, UploadCancelled } from '../files/transport';
@@ -104,8 +105,7 @@ function AppStart({ appId, arrived }: { appId: string; arrived: boolean }) {
       const held = apps.data.some((a) => a.id === appId);
       return <NotFound what={held ? 'page' : 'app'} backTo="/apps" backLabel="Back to your apps" />;
     }
-    const app = apps.data.find((a) => a.id === appId);
-    const back = { to: `/apps/${seg(appId)}`, label: app ? `Back to ${app.name}` : 'Back to the app' };
+    const back = { to: buildPath(appId), label: 'Back to Build' };
     return (
       <StartPage back={back} title="New table from a file" focusHeading={arrived || read.retried}>
         <UploadForm place={{ appId }} appId={appId} />

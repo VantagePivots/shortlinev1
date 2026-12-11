@@ -111,7 +111,7 @@ test('a designer page reached by its address while seeing as a role is not there
   renderApp(<App />, '/apps/app2');
   expect(await screen.findByRole('region', { name: 'Seeing as a role' })).toHaveTextContent('Seeing Shop as Shop crew. Nothing in Shop can be changed until you stop.');
   // Another app is designed as ever: the server ignores the header there.
-  expect(await screen.findByRole('button', { name: 'New table' })).toBeInTheDocument();
+  expect(await screen.findByRole('link', { name: 'Build' })).toBeInTheDocument();
 });
 
 test('a role or person that is gone ends it: the page says so once and is back at the roles', async () => {
@@ -129,7 +129,7 @@ test('a role or person that is gone ends it: the page says so once and is back a
   await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'Roles' })).toHaveFocus());
   expect(screen.queryByRole('region', { name: 'Seeing as a role' })).toBeNull();
   // The words stand until the next page, and then no status of the banner's is left beside the page's own.
-  await userEvent.setup().click(await screen.findByRole('link', { name: 'Back to Shop' }));
+  await userEvent.setup().click(await screen.findByRole('link', { name: 'Back to Build' }));
   expect(await screen.findByRole('button', { name: 'New table' })).toBeInTheDocument();
   expect(screen.queryByRole('status', { name: 'Seeing as a role' })).toBeNull();
 });
@@ -197,7 +197,7 @@ test('what another person left seeing in the tab is not theirs: no banner, no he
   sessionStorage.setItem('tabulary.seeAs', JSON.stringify({ ...shopCrew, by: 'u-someone-else' }));
   mockApi(routes);
   renderApp(<App />, '/apps/app1');
-  expect(await screen.findByRole('button', { name: 'New table' })).toBeInTheDocument();
+  expect(await screen.findByRole('link', { name: 'Build' })).toBeInTheDocument();
   expect(screen.queryByRole('region', { name: 'Seeing as a role' })).toBeNull();
   expect([sessionStorage.getItem('tabulary.seeAs'), headerOf('/api/apps/app1/tables')]).toEqual([null, null]);
 });

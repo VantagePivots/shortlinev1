@@ -95,4 +95,9 @@ test('every text colour on the dark side column reaches 4.5:1 on its background'
 test('the boxes carry the lift and print carries none', () => {
   expect(styles).toMatch(/\.panel-body, [^{]*\.tile[^{]*\{ box-shadow: var\(--lift\); \}/);
   expect(styles).toMatch(/@media print \{\s*\*, \*::before, \*::after \{ box-shadow: none !important; \}/);
+  // The Build page's boxes carry it; a chart, drawn inside a tile or a page, has no frame or shadow of its own.
+  const lifted = styles.match(/\.panel-body, [^{]*\.tile[^{]*(?=\{ box-shadow: var\(--lift\); \})/)![0];
+  expect(lifted).toMatch(/\.build-box\b/);
+  expect(lifted).not.toMatch(/\.chart\b/);
+  expect(lifted).not.toMatch(/\.chart-none\b/);
 });

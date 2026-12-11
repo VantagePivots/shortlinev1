@@ -29,13 +29,47 @@ test('a table that is not there says so and links back to the app list', async (
   expect(screen.getByRole('link', { name: 'Back to your apps' })).toHaveAttribute('href', '/apps');
 });
 
-test('the table page shows its name, fields and the main actions', async () => {
+test('the table page shows its name, its records and the daily actions, and nothing to design', async () => {
   mockApi(base);
   renderApp(<App />, '/tables/t1');
   expect(await screen.findByRole('heading', { name: /Tractors/ })).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Add field' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'New record' })).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Import records' })).toBeInTheDocument();
   expect(await screen.findByLabelText('Name for record 1')).toHaveValue('Tractor 1');
+  for (const name of ['Add field', 'Delete table', 'Rename table Tractors', 'Field options for Name', 'Field options for Year']) {
+    expect([name, screen.queryByRole('button', { name })]).toEqual([name, null]);
+  }
+  expect(screen.queryByText("You are editing this table's fields.")).toBeNull();
+  // The headings still sort; there is no menu beside them to design with.
+  expect(screen.getByRole('button', { name: 'Sort by Year' })).toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: 'Back to Build' })).toBeNull();
+});
+
+test('?fields=1 opens it to change its fields: a notice with Done to Build, Add field, the column menus, rename and delete', async () => {
+  mockApi(base);
+  renderApp(<App />, '/tables/t1?fields=1');
+  expect(await screen.findByText("You are editing this table's fields.")).toBeInTheDocument();
+  const notice = screen.getByText("You are editing this table's fields.").closest('.fields-notice') as HTMLElement;
+  expect(within(notice).getByRole('link', { name: 'Done' })).toHaveAttribute('href', '/apps/app1/build');
+  // The notice is at the top of the page: before the title and the toolbar.
+  const heading = screen.getByRole('heading', { level: 1 });
+  expect(notice.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Add field' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Field options for Year' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Rename table Tractors' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Delete table' })).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Back to Build' })).toHaveAttribute('href', '/apps/app1/build');
+  expect(screen.getByRole('button', { name: 'New record' })).toBeInTheDocument();
+});
+
+test('?fields=1 does nothing for someone who may not design the table', async () => {
+  const crew = { design: false, add: true, change: true, delete: false, export: true, readOnly: [] };
+  mockApi({ ...base, 'GET /api/tables/t1': { body: { ...table, access: crew } } });
+  renderApp(<App />, '/tables/t1?fields=1');
+  await screen.findByLabelText('Name for record 1');
+  expect(screen.queryByText("You are editing this table's fields.")).toBeNull();
+  for (const name of ['Add field', 'Delete table', 'Field options for Year', 'Rename table Tractors']) expect([name, screen.queryByRole('button', { name })]).toEqual([name, null]);
+  expect(screen.queryByRole('link', { name: 'Done' })).toBeNull();
 });
 
 test('New record opens the record page in new mode', async () => {
@@ -48,7 +82,7 @@ test('New record opens the record page in new mode', async () => {
 
 test('the table name is the button that opens rename, and renaming sends the new name', async () => {
   mockApi({ ...base, 'PATCH /api/tables/t1': { body: { ...table, name: 'Machines' } } });
-  renderApp(<App />, '/tables/t1');
+  renderApp(<App />, '/tables/t1?fields=1');
   const user = userEvent.setup();
   expect(screen.queryByRole('button', { name: 'Rename table' })).not.toBeInTheDocument();
   await user.click(await screen.findByRole('button', { name: 'Rename table Tractors' }));
@@ -62,7 +96,7 @@ test('the table name is the button that opens rename, and renaming sends the new
 
 test('deleting a field asks first', async () => {
   mockApi({ ...base, 'DELETE /api/fields/f_year': { status: 204 } });
-  renderApp(<App />, '/tables/t1');
+  renderApp(<App />, '/tables/t1?fields=1');
   const user = userEvent.setup();
   await user.click(await screen.findByRole('button', { name: 'Field options for Year' }));
   await user.click(screen.getByRole('button', { name: 'Delete field' }));
@@ -82,7 +116,7 @@ test('deleting a field asks first', async () => {
 test('the Required toggle is offered for a number field but not for a checkbox', async () => {
   const withCheckbox = { ...table, fields: [...table.fields, { id: 'f_done', tableId: 't1', name: 'Done', type: 'checkbox' as const, required: false, position: 2, options: null }] };
   mockApi({ ...base, 'GET /api/tables/t1': { body: withCheckbox } });
-  renderApp(<App />, '/tables/t1');
+  renderApp(<App />, '/tables/t1?fields=1');
   const user = userEvent.setup();
   await user.click(await screen.findByRole('button', { name: 'Field options for Year' }));
   expect(screen.getByRole('button', { name: 'Required' })).toBeInTheDocument();
@@ -93,31 +127,27 @@ test('the Required toggle is offered for a number field but not for a checkbox',
 
 const quick = { id: 'fm1', tableId: 't1', name: 'Quick entry' };
 const withQuick = { ...base, 'GET /api/tables/t1/forms': { body: [{ id: 'default', tableId: 't1', name: 'All fields' }, quick] } };
-const openDelete = async (user: ReturnType<typeof userEvent.setup>) => {
-  const forms = await screen.findByRole('region', { name: 'Forms' });
-  await user.click(await within(forms).findByRole('button', { name: 'Delete Quick entry' }));
-  return screen.getByRole('alertdialog');
-};
 
-test('a table with only the default form still shows it, with Fill in and New form', async () => {
+test('a table with only the default form still shows it, with Fill in and no New form', async () => {
   mockApi(base);
-  renderApp(<App />, '/tables/t1');
+  renderApp(<App />, '/tables/t1?fields=1');
   const forms = await screen.findByRole('region', { name: 'Forms' });
   expect(await within(forms).findByText('All fields')).toBeInTheDocument();
   expect(within(forms).getByRole('link', { name: 'Fill in All fields' })).toHaveTextContent('Fill in');
-  expect(within(forms).getByRole('link', { name: 'New form' })).toBeInTheDocument();
-  expect(forms.compareDocumentPosition(screen.getByRole('button', { name: 'Delete table' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(within(forms).queryByRole('link', { name: 'New form' })).toBeNull();
 });
 
 test('the Forms links are named for assistive technology with the visible text inside the name', async () => {
   mockApi(withQuick);
   renderApp(<App />, '/tables/t1');
   const forms = await screen.findByRole('region', { name: 'Forms' });
-  for (const [role, visible, name] of [['link', 'Fill in', 'Fill in Quick entry'], ['link', 'Edit', 'Edit Quick entry'], ['button', 'Delete', 'Delete Quick entry']] as const) {
+  for (const [role, visible, name] of [['link', 'Fill in', 'Fill in Quick entry']] as const) {
     const control = await within(forms).findByRole(role, { name });
     expect(control).toHaveTextContent(new RegExp(`^${visible}$`));
     expect(name).toContain(visible);
   }
+  // Editing and deleting a form are done in Build.
+  expect([within(forms).queryByRole('link', { name: 'Edit Quick entry' }), within(forms).queryByRole('button', { name: 'Delete Quick entry' })]).toEqual([null, null]);
 });
 
 test('the forms list shows Loading forms... until it answers, and the table below it already works', async () => {
@@ -145,7 +175,7 @@ test('a list that cannot be loaded says so and Try again asks for it again', asy
   renderApp(<App />, '/tables/t1');
   const forms = await screen.findByRole('region', { name: 'Forms' });
   expect(await within(forms).findByText('Something went wrong. Try again.')).toBeInTheDocument();
-  expect(within(forms).getByRole('link', { name: 'New form' })).toBeInTheDocument();
+  expect(within(forms).queryByRole('link', { name: 'New form' })).toBeNull();
   mockApi(base);
   await userEvent.setup().click(within(forms).getByRole('button', { name: 'Try again' }));
   expect(await within(forms).findByRole('link', { name: 'Fill in All fields' })).toBeInTheDocument();
@@ -174,117 +204,6 @@ test('the forms list\'s Try again stays on screen, held with focus on it, while 
   expect(within(forms).queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
 });
 
-test('a delete the server refuses shows its message in the dialog, which stays open and offers Delete again', async () => {
-  mockApi({ ...withQuick, 'DELETE /api/forms/fm1': { status: 403, body: { error: { code: 'forbidden', message: 'You may not delete forms here.' } } } });
-  renderApp(<App />, '/tables/t1');
-  const user = userEvent.setup();
-  const dialog = await openDelete(user);
-  await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
-  expect(await within(dialog).findByRole('alert')).toHaveTextContent('You may not delete forms here.');
-  expect(screen.getByRole('alertdialog')).toBeInTheDocument();
-  expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeEnabled();
-  expect(calls('DELETE')).toHaveLength(1);
-  expect(within(screen.getByRole('region', { name: 'Forms' })).getByRole('link', { name: 'Fill in Quick entry' })).toBeInTheDocument();
-  await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
-  await vi.waitFor(() => expect(calls('DELETE')).toHaveLength(2));
-});
-
-test('a delete that was busy shows the message and can be sent again', async () => {
-  mockApi({ ...withQuick, 'DELETE /api/forms/fm1': { status: 503, body: { error: { code: 'busy', message: 'The server is busy. Try again.' } } } });
-  renderApp(<App />, '/tables/t1');
-  const user = userEvent.setup();
-  const dialog = await openDelete(user);
-  await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
-  expect(await within(dialog).findByRole('alert')).toHaveTextContent('The server is busy. Try again.');
-  expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeEnabled();
-  await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
-  await vi.waitFor(() => expect(calls('DELETE')).toHaveLength(2));
-});
-
-test('after a delete the form leaves both lists, the dialog closes and focus goes to the Forms heading', async () => {
-  const appForms = [{ ...quick, tableName: 'Tractors' }];
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  mockApi({ ...withQuick, 'GET /api/apps/app1/forms': { body: appForms }, 'DELETE /api/forms/fm1': { status: 204 } });
-  client.setQueryData(appFormsKey('app1'), appForms);
-  renderApp(<App />, '/tables/t1', client);
-  const user = userEvent.setup();
-  const dialog = await openDelete(user);
-  mockApi({ ...base, 'GET /api/apps/app1/forms': { body: [] }, 'DELETE /api/forms/fm1': { status: 204 } });
-  await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
-  await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
-  const forms = screen.getByRole('region', { name: 'Forms' });
-  expect(within(forms).queryByRole('link', { name: 'Fill in Quick entry' })).not.toBeInTheDocument();
-  expect(within(forms).getByRole('link', { name: 'Fill in All fields' })).toBeInTheDocument();
-  await vi.waitFor(() => expect(within(forms).getByRole('heading', { name: 'Forms' })).toHaveFocus());
-  expect(client.getQueryState(appFormsKey('app1'))?.isInvalidated).toBe(true);
-});
-
-test('a second press of Delete while the delete is out sends nothing more', async () => {
-  const gate = { release: () => {} };
-  fetchMock.mockResponse(async (req) => {
-    const path = new URL(req.url, 'http://localhost').pathname;
-    if (req.method === 'DELETE') {
-      await new Promise<void>((resolve) => { gate.release = resolve; });
-      return { status: 204 };
-    }
-    const hit = (withQuick as Record<string, { body: unknown } | undefined>)[`${req.method} ${path}`];
-    return hit ? JSON.stringify(hit.body) : { status: 404, body: '{}' };
-  });
-  renderApp(<App />, '/tables/t1');
-  const user = userEvent.setup();
-  const dialog = await openDelete(user);
-  const confirm = within(dialog).getByRole('button', { name: 'Delete' });
-  await user.click(confirm);
-  await user.click(confirm);
-  expect(calls('DELETE')).toHaveLength(1);
-  expect(confirm).toHaveAttribute('aria-disabled', 'true');
-  gate.release();
-  await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
-  expect(calls('DELETE')).toHaveLength(1);
-});
-
-test('a form someone else already deleted counts as deleted: the list is refreshed and the dialog closes', async () => {
-  mockApi({ ...withQuick, 'DELETE /api/forms/fm1': { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } } });
-  renderApp(<App />, '/tables/t1');
-  const user = userEvent.setup();
-  const dialog = await openDelete(user);
-  mockApi({ ...base, 'DELETE /api/forms/fm1': { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } } });
-  await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
-  await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
-  expect(screen.queryByText('Not found')).not.toBeInTheDocument();
-  expect(within(screen.getByRole('region', { name: 'Forms' })).queryByRole('link', { name: 'Fill in Quick entry' })).not.toBeInTheDocument();
-});
-
-test('Cancel closes the delete question, sends nothing and returns focus to the Delete button', async () => {
-  mockApi(withQuick);
-  renderApp(<App />, '/tables/t1');
-  const user = userEvent.setup();
-  const dialog = await openDelete(user);
-  await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
-  expect(calls('DELETE')).toHaveLength(0);
-  expect(screen.getByRole('button', { name: 'Delete Quick entry' })).toHaveFocus();
-});
-
-test('the Forms section lists the default form and custom forms with Fill in, Edit and Delete', async () => {
-  mockApi({ ...withQuick, 'DELETE /api/forms/fm1': { status: 204 } });
-  renderApp(<App />, '/tables/t1');
-  const user = userEvent.setup();
-  const forms = await screen.findByRole('region', { name: 'Forms' });
-  expect(await within(forms).findByRole('link', { name: 'Fill in All fields' })).toHaveAttribute('href', '/tables/t1/records/new');
-  expect(within(forms).queryByRole('link', { name: 'Edit All fields' })).not.toBeInTheDocument();
-  expect(within(forms).queryByRole('button', { name: 'Delete All fields' })).not.toBeInTheDocument();
-  expect(within(forms).getByRole('link', { name: 'Fill in Quick entry' })).toHaveAttribute('href', '/forms/fm1');
-  expect(within(forms).getByRole('link', { name: 'Edit Quick entry' })).toHaveAttribute('href', '/forms/fm1/edit');
-  expect(within(forms).getByRole('link', { name: 'New form' })).toHaveAttribute('href', '/tables/t1/forms/new');
-  await user.click(within(forms).getByRole('button', { name: 'Delete Quick entry' }));
-  const dialog = screen.getByRole('alertdialog');
-  expect(dialog).toHaveTextContent('Delete "Quick entry"? This can\'t be undone.');
-  expect(calls('DELETE')).toHaveLength(0);
-  await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
-  await vi.waitFor(() => expect(calls('DELETE')).toHaveLength(1));
-  expect(String(calls('DELETE')[0]?.[0])).toBe('/api/forms/fm1');
-});
-
 describe('form caches follow changes to the table\'s design', () => {
   const FORM_KEYS = ['["app-forms","app1"]', '["forms","t1"]', '["form"]'];
   /** How many times each form cache was invalidated, in FORM_KEYS order. */
@@ -297,7 +216,7 @@ describe('form caches follow changes to the table\'s design', () => {
     mockApi({ ...base, 'PATCH /api/tables/t1': { body: { ...table, name: 'Machines' } } });
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const refreshes = formRefreshes(client);
-    renderApp(<App />, '/tables/t1', client);
+    renderApp(<App />, '/tables/t1?fields=1', client);
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: 'Rename table Tractors' }));
     await user.clear(screen.getByLabelText('Table name'));
@@ -312,7 +231,7 @@ describe('form caches follow changes to the table\'s design', () => {
       'PATCH /api/fields/f_year': { body: { ...table.fields[1], required: true } }, 'DELETE /api/fields/f_year': { status: 204 } });
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const refreshes = formRefreshes(client);
-    renderApp(<App />, '/tables/t1', client);
+    renderApp(<App />, '/tables/t1?fields=1', client);
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: 'Add field' }));
     await user.type(screen.getByLabelText('Field name'), 'Colour');
@@ -336,7 +255,7 @@ describe('form caches follow changes to the table\'s design', () => {
     // Everything the app page shows is already cached, so it draws at once from what the cache holds.
     client.setQueryData(['apps'], [{ id: 'app1', name: 'Shop' }]);
     client.setQueryData(appFormsKey('app1'), [{ id: 'fm1', tableId: 't1', name: 'Quick entry', tableName: 'Tractors' }]);
-    renderApp(<App />, '/tables/t1', client);
+    renderApp(<App />, '/tables/t1?fields=1', client);
     const user = userEvent.setup();
     await screen.findByRole('button', { name: 'Rename table Tractors' });
     await user.click(screen.getByRole('button', { name: 'Delete table' }));
@@ -355,7 +274,7 @@ test('deleting a table that holds files says how many attached files go with it'
   mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t8': { body: jobs }, 'GET /api/tables/t8/records': { body: { items: [job(1)], nextCursor: null } },
     'GET /api/tables/t8/forms': { body: [{ id: 'default', tableId: 't8', name: 'All fields' }] },
     'GET /api/tables/t8/files/count': { body: { total: 14, byField: { f_photos: 14 } } }, 'DELETE /api/tables/t8': { status: 204 } });
-  renderApp(<App />, '/tables/t8');
+  renderApp(<App />, '/tables/t8?fields=1');
   const user = userEvent.setup();
   await user.click(await screen.findByRole('button', { name: 'Delete table' }));
   const dialog = await screen.findByRole('alertdialog');
@@ -367,7 +286,7 @@ test('deleting a table that holds files says how many attached files go with it'
 
 test('a table with no attachment field is asked about as before, without counting', async () => {
   mockApi(base);
-  renderApp(<App />, '/tables/t1');
+  renderApp(<App />, '/tables/t1?fields=1');
   const user = userEvent.setup();
   await user.click(await screen.findByRole('button', { name: 'Delete table' }));
   expect(screen.getByRole('alertdialog')).toHaveTextContent('Delete "Tractors"? This can\'t be undone.');
@@ -382,7 +301,7 @@ test('while a table\'s files are counted only Cancel is offered, Cancel puts foc
     const hit = (jobsPage as Record<string, { body: unknown }>)[path];
     return Promise.resolve(hit ? { status: 200, body: JSON.stringify(hit.body) } : { status: 404, body: '{}' });
   });
-  renderApp(<App />, '/tables/t8');
+  renderApp(<App />, '/tables/t8?fields=1');
   const user = userEvent.setup();
   const button = await screen.findByRole('button', { name: 'Delete table' });
   await user.click(button);
@@ -411,7 +330,7 @@ test('after a table that held files is deleted, neither its records nor a count 
     'GET /api/apps': { body: [{ id: 'app1', name: 'Shop' }] }, 'GET /api/account/members': { body: [] }, 'GET /api/apps/app1/tables': { body: [] },
     'GET /api/apps/app1/forms': { body: [] } });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  renderApp(<App />, '/tables/t8', client);
+  renderApp(<App />, '/tables/t8?fields=1', client);
   const user = userEvent.setup();
   await screen.findByLabelText('Title for record 1');
   expect(client.getQueryCache().findAll({ queryKey: recordsKey('t8') })).not.toEqual([]);
@@ -436,7 +355,7 @@ test('a deleted table and its records are dropped only once its page has gone, s
     }
   });
   try {
-    renderApp(<App />, '/tables/t8', client);
+    renderApp(<App />, '/tables/t8?fields=1', client);
     const user = userEvent.setup();
     await screen.findByLabelText('Title for record 1');
     await user.click(screen.getByRole('button', { name: 'Delete table' }));
@@ -465,7 +384,7 @@ test('a count of the table\'s files already in hand is not shown: the question w
     return Promise.resolve(hit ? { status: 200, body: JSON.stringify(hit.body) } : { status: 404, body: '{}' });
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  renderApp(<App />, '/tables/t8', client);
+  renderApp(<App />, '/tables/t8?fields=1', client);
   const user = userEvent.setup();
   const button = await screen.findByRole('button', { name: 'Delete table' });
   client.setQueryData(fileCountsKey('t8'), { total: 2, byField: { f_photos: 2 } });
@@ -487,7 +406,7 @@ describe('reports on the table page follow changes to the table', () => {
 
   test('the Reports section comes after Forms and before Delete table', async () => {
     mockApi(withReports);
-    renderApp(<App />, '/tables/t1');
+    renderApp(<App />, '/tables/t1?fields=1');
     const reports = await screen.findByRole('region', { name: 'Reports' });
     expect(await within(reports).findByRole('link', { name: 'Open Old tractors' })).toHaveAttribute('href', '/reports/rp1');
     const forms = screen.getByRole('region', { name: 'Forms' });
@@ -499,7 +418,7 @@ describe('reports on the table page follow changes to the table', () => {
     mockApi({ ...withReports, 'PATCH /api/tables/t1': { body: { ...table, name: 'Machines' } } });
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const refreshes = reportRefreshes(client);
-    renderApp(<App />, '/tables/t1', client);
+    renderApp(<App />, '/tables/t1?fields=1', client);
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: 'Rename table Tractors' }));
     await user.clear(screen.getByLabelText('Table name'));
@@ -516,7 +435,7 @@ describe('reports on the table page follow changes to the table', () => {
     client.setQueryData(['apps'], [{ id: 'app1', name: 'Shop' }]);
     client.setQueryData(['app-reports', 'app1'], [{ id: 'rp1', tableId: 't1', name: 'Old tractors', kind: 'list', columns: ['f_year'], uses: [], tableName: 'Tractors' }]);
     const refreshes = reportRefreshes(client);
-    renderApp(<App />, '/tables/t1', client);
+    renderApp(<App />, '/tables/t1?fields=1', client);
     const user = userEvent.setup();
     await screen.findByRole('button', { name: 'Rename table Tractors' });
     await user.click(screen.getByRole('button', { name: 'Delete table' }));
@@ -534,7 +453,7 @@ describe('a person who holds a role', () => {
 
   test('a role holder sees the records and none of the design controls; a cell is an editor only where the role lets it change', async () => {
     mockApi(crewBase);
-    renderApp(<App />, '/tables/t1');
+    renderApp(<App />, '/tables/t1?fields=1');
     expect(await screen.findByRole('heading', { level: 1, name: 'Tractors' })).toBeInTheDocument();
     expect(await screen.findByLabelText('Name for record 1')).toHaveValue('Tractor 1');
     // Year is read-only for the role: its value is text, as a calculated field's is.
@@ -556,7 +475,7 @@ describe('a person who holds a role', () => {
 
   test('with every right but design, records are added and changed and the table is not', async () => {
     mockApi({ ...base, 'GET /api/tables/t1': { body: { ...table, access: { ...CREW, add: true, delete: true, readOnly: [] } } } });
-    renderApp(<App />, '/tables/t1');
+    renderApp(<App />, '/tables/t1?fields=1');
     expect(await screen.findByRole('button', { name: 'New record' })).toBeInTheDocument();
     expect(await screen.findByLabelText('Year for record 1')).toHaveValue('2001');
     expect(screen.queryByRole('button', { name: 'Add field' })).toBeNull();
@@ -566,12 +485,12 @@ describe('a person who holds a role', () => {
 
   test('an empty table tells a role holder what is there, not to use controls he does not have', async () => {
     mockApi({ ...crewBase, 'GET /api/tables/t1/records': { body: { items: [], nextCursor: null } } });
-    const first = renderApp(<App />, '/tables/t1');
+    const first = renderApp(<App />, '/tables/t1?fields=1');
     expect(await screen.findByText('No records.')).toBeInTheDocument();
     expect(screen.queryByText(/Use New record/)).toBeNull();
     first.unmount();
     mockApi({ ...crewBase, 'GET /api/tables/t1': { body: { ...table, fields: [], access: CREW } } });
-    renderApp(<App />, '/tables/t1');
+    renderApp(<App />, '/tables/t1?fields=1');
     expect(await screen.findByText('This table has no fields yet.')).toBeInTheDocument();
     expect(screen.queryByText(/Use Add field/)).toBeNull();
   });
@@ -602,13 +521,13 @@ describe('a person who holds a role', () => {
     expect(fetchMock.mock.calls.map((c) => String(c[0]))).not.toContain('/api/tables/t1/forms');
   });
 
-  test('a designer is still told how to make the first record and the first field', async () => {
+  test('a designer is told how to make the first record, and, editing the fields, the first field', async () => {
     mockApi({ ...base, 'GET /api/tables/t1/records': { body: { items: [], nextCursor: null } } });
     const first = renderApp(<App />, '/tables/t1');
     expect(await screen.findByText('No records yet. Use New record to add the first one.')).toBeInTheDocument();
     first.unmount();
     mockApi({ ...base, 'GET /api/tables/t1': { body: { ...table, fields: [] } } });
-    renderApp(<App />, '/tables/t1');
+    renderApp(<App />, '/tables/t1?fields=1');
     expect(await screen.findByText('This table has no fields yet. Use Add field to make the first one.')).toBeInTheDocument();
   });
 
@@ -638,7 +557,7 @@ test('a table deleted while the page moved on to a table of another app drops th
   client.setQueryData(tablesKey('app2'), [other]);
   function Moves() {
     const navigate = useNavigate();
-    return <button type="button" onClick={() => navigate('/tables/t8')}>Go to Jobs</button>;
+    return <button type="button" onClick={() => navigate('/tables/t8?fields=1')}>Go to Jobs</button>;
   }
   function AppShown() {
     const { appId } = useParams();
@@ -647,8 +566,8 @@ test('a table deleted while the page moved on to a table of another app drops th
   renderApp(
     <Routes>
       <Route path="/tables/:tableId" element={<><Moves /><TablePage /></>} />
-      <Route path="/apps/:appId" element={<AppShown />} />
-    </Routes>, '/tables/t1', client);
+      <Route path="/apps/:appId/build" element={<AppShown />} />
+    </Routes>, '/tables/t1?fields=1', client);
   const user = userEvent.setup();
   await user.click(await screen.findByRole('button', { name: 'Delete table' }));
   await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));

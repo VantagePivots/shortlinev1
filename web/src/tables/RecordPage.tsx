@@ -32,8 +32,8 @@ const failureText = (err: unknown) => (err instanceof ApiFailure ? err.message :
 /** Above a record's fields for someone whose role may view the table's records but not change them. */
 export const READ_ONLY_NOTE = 'Your role can view this record but not change it.';
 // A table with nothing to fill in: told how to change that only to someone who may design the table.
-export const NO_FIELDS_DESIGN = `${NO_FIELDS_SEEN} Add a field on the table page first.`;
-export const NONE_TO_FILL_DESIGN = `${NONE_TO_FILL} Add a field on the table page first.`;
+export const NO_FIELDS_DESIGN = `${NO_FIELDS_SEEN} Add a field in Build first.`;
+export const NONE_TO_FILL_DESIGN = `${NONE_TO_FILL} Add a field in Build first.`;
 
 interface FormProps {
   /** The page's heading, where focus lands when the save alert goes away holding it. */

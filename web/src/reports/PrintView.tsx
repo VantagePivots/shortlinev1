@@ -227,7 +227,7 @@ function PrintList({ reportId, view }: { reportId: string; view: ReportView }) {
           <p>{failureText}</p>
           <ul>{places.map(([place, message]) => <li key={place}>{`${problemPlace(place)}: ${message}`}</li>)}</ul>
           {/* Changing it is offered only to someone who may design its table. */}
-          {rightsOf(table).design ? <Link className="button" to={`/reports/${encodeURIComponent(reportId)}/edit`}>Edit report</Link> : null}
+          {rightsOf(table).design ? <p className="quiet-line"><Link className="quiet-link" to={`/reports/${encodeURIComponent(reportId)}/edit`}>Edit this report</Link></p> : null}
         </div>
       ) : null}
       {failure && !places ? (

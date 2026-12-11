@@ -53,20 +53,19 @@ test('on the app page the rail names the app and lists what the page lists, for 
   mockApi(base);
   renderApp(<App />, '/apps/app1');
   const nav = await rail();
-  await within(nav).findByRole('link', { name: 'Add net weight' });
+  await within(nav).findByRole('link', { name: 'Load entry' });
+  // Forms, then reports, then tables; Build above All apps. No automations, roles or people.
   expect(names(nav)).toEqual([
-    'Shop', 'Equipment', 'Farm Units', 'Loads', 'Work Orders', 'All fields', 'Load entry', 'Loads by unit', 'Open orders',
-    'Add net weight', 'Run log', 'Roles', 'People', 'All apps']);
+    'Shop', 'All fields', 'Load entry', 'Loads by unit', 'Open orders', 'Equipment', 'Farm Units', 'Loads', 'Work Orders', 'Build', 'All apps']);
   expect(within(nav).getByRole('link', { name: 'Shop' })).toHaveAttribute('href', '/apps/app1');
   expect(within(nav).getByRole('link', { name: 'Loads' })).toHaveAttribute('href', `/tables/${loadsId}`);
   expect(within(nav).getByRole('link', { name: 'Load entry' })).toHaveAttribute('href', '/forms/f1');
   expect(within(nav).getByRole('link', { name: 'Open orders' })).toHaveAttribute('href', '/reports/rp2');
-  expect(within(nav).getByRole('link', { name: 'Add net weight' })).toHaveAttribute('href', '/automations/au1/edit');
-  expect(within(nav).getByRole('link', { name: 'Run log' })).toHaveAttribute('href', '/apps/app1/automations/runs');
-  expect(within(nav).getByRole('link', { name: 'Roles' })).toHaveAttribute('href', '/apps/app1/roles');
-  expect(within(nav).getByRole('link', { name: 'People' })).toHaveAttribute('href', '/apps/app1/people');
+  expect(within(nav).getByRole('link', { name: 'Build' })).toHaveAttribute('href', '/apps/app1/build');
+  for (const gone of ['Add net weight', 'Run log', 'Roles', 'People']) expect(within(nav).queryByRole('link', { name: gone })).not.toBeInTheDocument();
   expect(within(nav).getByRole('link', { name: 'All apps' })).toHaveAttribute('href', '/apps');
-  for (const group of ['Tables', 'Forms', 'Reports', 'Automations']) expect(within(nav).getByText(group)).toBeInTheDocument();
+  expect(Array.from(nav.querySelectorAll('.rail-group')).map((g) => g.textContent)).toEqual(['Forms', 'Reports', 'Tables']);
+  expect(within(nav).queryByText('Automations')).not.toBeInTheDocument();
   // On the app's own page the app is the page a person is on.
   expect(within(nav).getAllByRole('link').filter((a) => a.getAttribute('aria-current') === 'page').map((a) => a.textContent)).toEqual(['Shop']);
 });
@@ -75,20 +74,21 @@ test('the rail asks for what the app page asks for, once: nothing is fetched twi
   desk(true);
   mockApi(base);
   renderApp(<App />, '/apps/app1');
-  await within(await rail()).findByRole('link', { name: 'Add net weight' });
-  for (const path of ['/api/apps/app1/tables', '/api/apps/app1/forms', '/api/apps/app1/reports', '/api/apps/app1/automations']) {
+  await within(await rail()).findByRole('link', { name: 'Build' });
+  for (const path of ['/api/apps/app1/tables', '/api/apps/app1/forms', '/api/apps/app1/reports']) {
     expect(asked(path)).toHaveLength(1);
   }
+  expect(asked('/api/apps/app1/automations')).toHaveLength(0);
   expect(asked('/api/apps').filter((u) => u.endsWith('/api/apps'))).toHaveLength(1);
 });
 
-test('a member is offered no automations, roles or people, and the rail does not ask for the automations', async () => {
+test('a member is offered no Build, and the rail does not ask for the automations', async () => {
   desk(true);
   mockApi({ ...base, 'GET /api/apps': { body: [{ ...shop, role: 'member' }] } });
   renderApp(<App />, '/apps/app1');
   const nav = await rail();
   await within(nav).findByRole('link', { name: 'Load entry' });
-  expect(names(nav)).toEqual(['Shop', 'Equipment', 'Farm Units', 'Loads', 'Work Orders', 'All fields', 'Load entry', 'Loads by unit', 'Open orders', 'All apps']);
+  expect(names(nav)).toEqual(['Shop', 'All fields', 'Load entry', 'Loads by unit', 'Open orders', 'Equipment', 'Farm Units', 'Loads', 'Work Orders', 'All apps']);
   expect(within(nav).queryByText('Automations')).not.toBeInTheDocument();
   expect(asked('/api/apps/app1/automations')).toHaveLength(0);
 });
@@ -129,16 +129,34 @@ test('on a report the report is current; on a form the form', async () => {
   expect(within(nav).getAllByRole('link').filter((a) => a.getAttribute('aria-current') === 'page').map((a) => a.textContent)).toEqual(['Load entry']);
 });
 
-test('on the run log, roles and people the matching link is current', async () => {
+test.each([
+  '/apps/app1/build', '/apps/app1/automations/runs', '/apps/app1/automations/new', '/apps/app1/roles', '/apps/app1/roles/new', '/apps/app1/people',
+  '/apps/app1/home', '/apps/app1/import', `/tables/${loadsId}?fields=1`, `/tables/${loadsId}/forms/new`, `/tables/${loadsId}/reports/new`,
+])('on %s, a page of Build, the Build link is the current page', async (path) => {
   desk(true);
   mockApi(base);
-  for (const [path, link] of [['/apps/app1/automations/runs', 'Run log'], ['/apps/app1/roles', 'Roles'], ['/apps/app1/people', 'People']] as const) {
-    const shown = renderApp(<App />, path);
-    const nav = await rail();
-    await within(nav).findByRole('link', { name: 'Open orders' });
-    expect(within(nav).getAllByRole('link').filter((a) => a.getAttribute('aria-current') === 'page').map((a) => a.textContent)).toEqual([link]);
-    shown.unmount();
-  }
+  renderApp(<App />, path);
+  const nav = await rail();
+  await within(nav).findByRole('link', { name: 'Open orders' });
+  expect(within(nav).getAllByRole('link').filter((a) => a.getAttribute('aria-current') === 'page').map((a) => a.textContent)).toEqual(['Build']);
+});
+
+test('a table opened without ?fields=1 is the table, not Build', async () => {
+  desk(true);
+  mockApi(base);
+  renderApp(<App />, `/tables/${loadsId}`);
+  const nav = await rail();
+  await within(nav).findByRole('link', { name: 'Open orders' });
+  expect(within(nav).getAllByRole('link').filter((a) => a.getAttribute('aria-current') === 'page').map((a) => a.textContent)).toEqual(['Loads']);
+});
+
+test('a member who opens the Build address gets no Build link in the rail', async () => {
+  desk(true);
+  mockApi({ ...base, 'GET /api/apps': { body: [{ ...shop, role: 'member' }] } });
+  renderApp(<App />, '/apps/app1/build');
+  const nav = await rail();
+  await within(nav).findByRole('link', { name: 'Open orders' });
+  expect(within(nav).queryByRole('link', { name: 'Build' })).not.toBeInTheDocument();
 });
 
 test('while the page is still finding out its app the rail holds its place, empty and marked busy, then fills', async () => {
@@ -196,7 +214,7 @@ describe('pages that take their app from what they loaded', () => {
   };
   const marked = (nav: HTMLElement) => within(nav).getAllByRole('link').filter((a) => a.getAttribute('aria-current') === 'page').map((a) => a.textContent);
 
-  test('an import into a table marks that table; an import into a new table marks nothing', async () => {
+  test('an import into a table marks that table; an import into a new table marks Build', async () => {
     desk(true);
     mockApi(base);
     const into = { id: 'i1', appId: 'app1', target: { kind: 'table', tableId: loadsId, tableName: 'Loads', fields: [], cannot: [] } };
@@ -208,21 +226,21 @@ describe('pages that take their app from what they loaded', () => {
     renderApp(<AppRail />, '/imports/i2', seeded(importKey('i2'), { ...into, id: 'i2', target: { kind: 'new' } }));
     const nav = await rail();
     await within(nav).findByRole('link', { name: 'Open orders' });
-    expect(marked(nav)).toEqual([]);
+    expect(marked(nav)).toEqual(['Build']);
   });
 
-  test('an automation being edited is marked, and a role being edited marks Roles', async () => {
+  test('an automation being edited marks Build, and so does a role being edited', async () => {
     desk(true);
     mockApi(base);
     const first = renderApp(<AppRail />, '/automations/au1/edit', seeded(automationKey('au1'), { automation: { id: 'au1' }, table: view(loadsView.table), timeZone: 'UTC' }));
     let nav = await rail();
-    await within(nav).findByRole('link', { name: 'Add net weight' });
-    expect(marked(nav)).toEqual(['Add net weight']);
+    await within(nav).findByRole('link', { name: 'Open orders' });
+    expect(marked(nav)).toEqual(['Build']);
     first.unmount();
     renderApp(<AppRail />, '/roles/ro1/edit', seeded(roleKey('ro1'), { id: 'ro1', appId: 'app1' }));
     nav = await rail();
     await within(nav).findByRole('link', { name: 'Open orders' });
-    expect(marked(nav)).toEqual(['Roles']);
+    expect(marked(nav)).toEqual(['Build']);
   });
 });
 
@@ -234,7 +252,7 @@ describe('collapsing', () => {
     mockApi(base);
     renderApp(<App />, '/apps/app1');
     const nav = await rail();
-    await within(nav).findByRole('link', { name: 'Add net weight' });
+    await within(nav).findByRole('link', { name: 'Load entry' });
     const button = toggle(nav, 'Collapse the menu');
     expect(button).toHaveAttribute('aria-expanded', 'true');
     expect(document.getElementById(button.getAttribute('aria-controls')!)).not.toBeNull();
@@ -246,7 +264,7 @@ describe('collapsing', () => {
     const user = userEvent.setup();
     renderApp(<App />, '/apps/app1');
     const nav = await rail();
-    await within(nav).findByRole('link', { name: 'Add net weight' });
+    await within(nav).findByRole('link', { name: 'Load entry' });
     await user.click(toggle(nav, 'Collapse the menu'));
     expect(window.localStorage.getItem('tabulary.rail')).toBe('closed');
     expect(nav).toHaveAttribute('data-rail', 'closed');
@@ -256,7 +274,12 @@ describe('collapsing', () => {
     expect(tile).toHaveAttribute('href', '/apps/app1');
     expect(tile).toHaveAttribute('title', 'Shop');
     expect(tile).toHaveTextContent('S');
-    expect(within(nav).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Open the menu', 'Tables', 'Forms', 'Reports', 'Automations']);
+    expect(within(nav).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Open the menu', 'Forms', 'Reports', 'Tables']);
+    // At the foot of the strip: Build, then All apps, each an icon link.
+    const foot = within(nav).getAllByRole('link').map((a) => [a.getAttribute('aria-label'), a.getAttribute('href')]);
+    expect(foot).toEqual([['Shop', '/apps/app1'], ['Build', '/apps/app1/build'], ['All apps', '/apps']]);
+    expect(within(nav).getByRole('link', { name: 'Build' }).querySelector('svg')).not.toBeNull();
+    expect(within(nav).getByRole('link', { name: 'All apps' }).querySelector('svg')).not.toBeNull();
     expect(within(nav).queryByRole('link', { name: 'Open orders' })).not.toBeInTheDocument();
     await user.click(open);
     expect(window.localStorage.getItem('tabulary.rail')).toBe('open');
@@ -276,7 +299,7 @@ describe('collapsing', () => {
       renderApp(<App />, '/apps/app1');
       const nav = await rail();
       expect(nav).toHaveAttribute('data-rail', 'open');
-      await within(nav).findByRole('link', { name: 'Add net weight' });
+      await within(nav).findByRole('link', { name: 'Load entry' });
       await userEvent.setup().click(toggle(nav, 'Collapse the menu'));
       expect(nav).toHaveAttribute('data-rail', 'closed');
     } finally {
@@ -360,9 +383,31 @@ describe('collapsing', () => {
     mockApi(base);
     renderApp(<App />, '/apps/app1');
     const nav = await rail();
-    await within(nav).findByRole('link', { name: 'Add net weight' });
+    await within(nav).findByRole('link', { name: 'Load entry' });
     expect(within(nav).queryByRole('link', { name: 'Tables' })).not.toBeInTheDocument();
     expect(within(nav).getByRole('list', { name: 'Tables' })).toBeInTheDocument();
-    expect(nav.querySelectorAll('.rail-group svg')).toHaveLength(4);
+    expect(nav.querySelectorAll('.rail-group svg')).toHaveLength(3);
+    expect(within(nav).getByRole('link', { name: 'Build' }).querySelector('svg')).not.toBeNull();
   });
+});
+
+test('the Build link is current on the Build page and, in the collapsed strip, marks its icon link', async () => {
+  desk(true);
+  window.localStorage.setItem('tabulary.rail', 'closed');
+  mockApi(base);
+  renderApp(<App />, '/apps/app1/build');
+  const nav = await rail();
+  const build = await within(nav).findByRole('link', { name: 'Build' });
+  expect(build).toHaveAttribute('aria-current', 'page');
+  expect(within(nav).getByRole('link', { name: 'All apps' })).not.toHaveAttribute('aria-current');
+});
+
+test('a member has neither Build nor a Build icon in the collapsed strip, but All apps stays', async () => {
+  desk(true);
+  window.localStorage.setItem('tabulary.rail', 'closed');
+  mockApi({ ...base, 'GET /api/apps': { body: [{ ...shop, role: 'member' }] } });
+  renderApp(<App />, '/apps/app1');
+  const nav = await rail();
+  await within(nav).findByRole('link', { name: 'All apps' });
+  expect(within(nav).queryByRole('link', { name: 'Build' })).not.toBeInTheDocument();
 });

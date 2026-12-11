@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
+import { buildPath } from '../apps/buildPath';
 import type {
   ChartType, DateBucket, FieldDef, Filter, ListResult, ReportBody, ReportDef, ReportGroup, ReportInput, ReportKind, ReportResult, ReportTotal,
   ReportView, SortDir, SortLevel, TableDef, TotalFn, ValueKind,
@@ -32,7 +33,7 @@ export const REPORT_NAME_NEEDED = 'Give the report a name';
 export const FIX_PARTS = 'Fix the parts marked above';
 export const PREVIEW_HINT = 'Press Preview to see the report as it stands.';
 /** In place of the report's parts, beside Save and in the preview, for a table with no fields at all. */
-export const NO_REPORT_FIELDS = 'This table has no fields yet, so a report of it has nothing to show. Add a field on the table page first.';
+export const NO_REPORT_FIELDS = 'This table has no fields yet, so a report of it has nothing to show. Add a field in Build first.';
 /** In the preview's status line once the design differs from the one the preview shows. */
 export const PREVIEW_STALE = 'The report has changed since this preview. Press Preview to see it as it stands now.';
 export const PREVIEW_RUNNING = 'Running the preview...';
@@ -625,7 +626,7 @@ function Designer({ table, tables, report, save, create, readAgain, focusHeading
     // width of an ordinary page (styles.css).
     <AppScope.Provider value={table.appId}>
       <section className="page wide report-design">
-        <Link className="back" to={`/tables/${table.id}`}>{`Back to ${table.name}`}</Link>
+        <Link className="back" to={buildPath(table.appId)}>Back to Build</Link>
         <h1 ref={heading} tabIndex={-1}>{report ? `Edit ${report.name}` : 'New report'}</h1>
         <form noValidate onSubmit={(e) => { e.preventDefault(); void submit(); }}>
           <div data-name>

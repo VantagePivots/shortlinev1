@@ -4,7 +4,6 @@ import userEvent from '@testing-library/user-event';
 import type { ReportSummary } from '@tabulary/shared';
 import { App } from '../App';
 import { mockApi, owner, renderApp } from '../test-utils';
-import { reportKey, reportRunKey } from './api';
 import { ReportsSection } from './ReportsSection';
 import { workOrders } from './fixtures';
 
@@ -13,19 +12,19 @@ const two: ReportSummary[] = [
   { id: 'rp3', tableId: 't20', name: 'Overdue work orders', kind: 'list', columns: ['f_title'], uses: [] },
 ];
 
-test("a table's reports, each to open, edit or delete, and New report", async () => {
+test("a table's reports, each to open, and nothing to change them with", async () => {
   mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t20/reports': { body: two } });
   renderApp(<ReportsSection table={workOrders} />);
   const section = await screen.findByRole('region', { name: 'Reports' });
   const items = await within(section).findAllByRole('listitem');
   expect(items.map((li) => li.querySelector('.form-name')?.textContent)).toEqual(['Open work orders by machine', 'Overdue work orders']);
   expect(within(section).getByRole('link', { name: 'Open Overdue work orders' })).toHaveAttribute('href', '/reports/rp3');
-  expect(within(section).getByRole('link', { name: 'Edit Overdue work orders' })).toHaveAttribute('href', '/reports/rp3/edit');
-  expect(within(section).getByRole('button', { name: 'Delete Overdue work orders' })).toBeInTheDocument();
-  expect(within(section).getByRole('link', { name: 'New report' })).toHaveAttribute('href', '/tables/t20/reports/new');
+  // Even for someone who designs the table: editing, deleting and making reports are done in Build.
+  expect(within(section).getAllByRole('link').map((l) => l.getAttribute('aria-label'))).toEqual(['Open Open work orders by machine', 'Open Overdue work orders']);
+  expect(within(section).queryAllByRole('button')).toEqual([]);
 });
 
-test('while the reports load the section says so, and New report is there at once', async () => {
+test('while the reports load the section says so', async () => {
   const held: ((body: unknown) => void)[] = [];
   fetchMock.mockResponse((req) => {
     const path = new URL(req.url, 'http://localhost').pathname;
@@ -36,7 +35,6 @@ test('while the reports load the section says so, and New report is there at onc
   renderApp(<ReportsSection table={workOrders} />);
   const section = await screen.findByRole('region', { name: 'Reports' });
   expect(within(section).getByRole('status')).toHaveTextContent('Loading reports...');
-  expect(within(section).getByRole('link', { name: 'New report' })).toBeInTheDocument();
   await vi.waitFor(() => expect(held).toHaveLength(1));
   held[0]!(two);
   expect(await within(section).findAllByRole('listitem')).toHaveLength(2);
@@ -52,47 +50,6 @@ test('no reports yet; a list that fails to load can be tried again', async () =>
   await user.click(screen.getByRole('button', { name: 'Try again' }));
   expect(await screen.findByText('No reports yet.')).toBeInTheDocument();
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-});
-
-test('Delete asks first, deletes, and leaves focus on the section heading', async () => {
-  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t20/reports': { body: two }, 'DELETE /api/reports/rp3': { status: 204 } });
-  renderApp(<ReportsSection table={workOrders} />);
-  const user = userEvent.setup();
-  await user.click(await screen.findByRole('button', { name: 'Delete Overdue work orders' }));
-  expect(screen.getByRole('alertdialog')).toHaveTextContent('Delete "Overdue work orders"? This can\'t be undone.');
-  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t20/reports': { body: [two[0]] }, 'DELETE /api/reports/rp3': { status: 204 } });
-  await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
-  await vi.waitFor(() => expect(screen.getByRole('heading', { name: 'Reports' })).toHaveFocus());
-  expect(screen.queryByText('Overdue work orders')).not.toBeInTheDocument();
-  expect(fetchMock.mock.calls.filter((c) => c[1]?.method === 'DELETE').map((c) => String(c[0]))).toEqual(['/api/reports/rp3']);
-});
-
-test('a report someone else deleted first is gone as asked; every report list and view is refreshed', async () => {
-  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t20/reports': { body: two },
-    'DELETE /api/reports/rp3': { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } } });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const invalidated = vi.spyOn(client, 'invalidateQueries');
-  renderApp(<ReportsSection table={workOrders} />, '/', client);
-  const user = userEvent.setup();
-  await user.click(await screen.findByRole('button', { name: 'Delete Overdue work orders' }));
-  await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
-  await vi.waitFor(() => expect(screen.getByRole('heading', { name: 'Reports' })).toHaveFocus());
-  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
-  expect(invalidated.mock.calls.map(([filters]) => JSON.stringify(filters?.queryKey)))
-    .toEqual(expect.arrayContaining(['["reports","t20"]', '["app-reports","app1"]', '["report"]', '["report-run"]']));
-});
-
-test('a refused delete says why in the dialog and offers Delete again', async () => {
-  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t20/reports': { body: two },
-    'DELETE /api/reports/rp3': { status: 503, body: { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } } } });
-  renderApp(<ReportsSection table={workOrders} />);
-  const user = userEvent.setup();
-  await user.click(await screen.findByRole('button', { name: 'Delete Overdue work orders' }));
-  const dialog = screen.getByRole('alertdialog');
-  await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
-  expect(await within(dialog).findByRole('alert')).toHaveTextContent('Someone else is changing this app. Try again.');
-  expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeEnabled();
-  expect(screen.getByText('Overdue work orders')).toBeInTheDocument();
 });
 
 /** Answers every request from `routes`, except the ones `gated` names, which wait until the test releases them. */
@@ -195,7 +152,7 @@ describe('Try again over a list read before', () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole('button', { name: 'Try again' }));
     await vi.waitFor(() => expect(held).toHaveLength(3));
-    const elsewhere = screen.getByRole('link', { name: 'New report' });
+    const elsewhere = screen.getByRole('link', { name: 'Open Overdue work orders' });
     elsewhere.focus();
     held[2]!(200, two);
     await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument());
@@ -203,53 +160,13 @@ describe('Try again over a list read before', () => {
   });
 });
 
-test('a refused delete leaves focus in the dialog, on Delete, which is held while the delete is out; Escape still closes it', async () => {
-  const held = gate({ 'GET /api/me': { body: owner }, 'GET /api/tables/t20/reports': { body: two } }, ['DELETE /api/reports/rp3']);
-  renderApp(<ReportsSection table={workOrders} />);
-  const user = userEvent.setup();
-  await user.click(await screen.findByRole('button', { name: 'Delete Overdue work orders' }));
-  const dialog = screen.getByRole('alertdialog');
-  const del = within(dialog).getByRole('button', { name: 'Delete' });
-  await user.click(del);
-  await vi.waitFor(() => expect(held).toHaveLength(1));
-  expect(del).toHaveAttribute('aria-disabled', 'true');
-  expect(del).not.toBeDisabled();
-  expect(del).toHaveFocus();
-  await user.click(del);
-  await user.keyboard('{Enter}');
-  expect(fetchMock.mock.calls.filter((c) => c[1]?.method === 'DELETE')).toHaveLength(1);
-  held[0]!(503, busy);
-  expect(await within(dialog).findByRole('alert')).toHaveTextContent(busy.error.message);
-  expect(del).not.toHaveAttribute('aria-disabled');
-  expect(del).toHaveFocus();
-  await user.keyboard('{Escape}');
-  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
-});
-
-test('a second refusal of the same words is a new alert, so it is announced again', async () => {
-  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t20/reports': { body: two }, 'DELETE /api/reports/rp3': { status: 503, body: busy } });
-  renderApp(<ReportsSection table={workOrders} />);
-  const user = userEvent.setup();
-  await user.click(await screen.findByRole('button', { name: 'Delete Overdue work orders' }));
-  const dialog = screen.getByRole('alertdialog');
-  const del = within(dialog).getByRole('button', { name: 'Delete' });
-  await user.click(del);
-  const first = await within(dialog).findByRole('alert');
-  await user.click(del);
-  await vi.waitFor(() => expect(fetchMock.mock.calls.filter((c) => c[1]?.method === 'DELETE')).toHaveLength(2));
-  await vi.waitFor(() => expect(within(dialog).getByRole('alert')).not.toBe(first));
-  expect(within(dialog).getByRole('alert')).toHaveTextContent(busy.error.message);
-  expect(del).toHaveFocus();
-});
-
 test('a list already shown that fails to be read again stays, said to be out of date, with Try again beside it', async () => {
-  // The first read answers both reports; the delete goes through; the read after it is refused, then held, then answered.
+  // The first read answers both reports; the read after it is refused, then held, then answered.
   let reads = 0;
   const held: ((status: number, body: unknown) => void)[] = [];
   fetchMock.mockResponse((req) => {
     const path = `${req.method} ${new URL(req.url, 'http://localhost').pathname}`;
     if (path === 'GET /api/me') return Promise.resolve({ status: 200, body: JSON.stringify(owner) });
-    if (path === 'DELETE /api/reports/rp3') return Promise.resolve({ status: 204 });
     if (path === 'GET /api/tables/t20/reports') {
       reads += 1;
       if (reads === 1) return Promise.resolve({ status: 200, body: JSON.stringify(two) });
@@ -258,11 +175,12 @@ test('a list already shown that fails to be read again stays, said to be out of 
     }
     return Promise.resolve({ status: 404, body: JSON.stringify({ error: { code: 'not_found', message: `unmocked ${path}` } }) });
   });
-  renderApp(<ReportsSection table={workOrders} />);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  renderApp(<ReportsSection table={workOrders} />, '/', client);
   const user = userEvent.setup();
   const section = await screen.findByRole('region', { name: 'Reports' });
-  await user.click(await within(section).findByRole('button', { name: 'Delete Overdue work orders' }));
-  await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
+  expect(await within(section).findAllByRole('listitem')).toHaveLength(2);
+  act(() => { void client.invalidateQueries({ queryKey: ['reports'] }); });
   expect(await within(section).findByRole('alert')).toHaveTextContent(
     "The reports couldn't be read again, so this list may be out of date. Someone else is changing this app. Try again.");
   expect(within(section).getAllByRole('listitem')).toHaveLength(2);
@@ -279,51 +197,6 @@ test('a list already shown that fails to be read again stays, said to be out of 
   expect(within(section).queryByRole('alert')).not.toBeInTheDocument();
   expect(within(section).queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
   expect(within(section).getAllByRole('listitem')).toHaveLength(1);
-});
-
-test('while a delete is out Cancel and Escape are held too; after a refusal both work again', async () => {
-  const held = gate({ 'GET /api/me': { body: owner }, 'GET /api/tables/t20/reports': { body: two } }, ['DELETE /api/reports/rp3']);
-  renderApp(<ReportsSection table={workOrders} />);
-  const user = userEvent.setup();
-  await user.click(await screen.findByRole('button', { name: 'Delete Overdue work orders' }));
-  const dialog = screen.getByRole('alertdialog');
-  const cancel = within(dialog).getByRole('button', { name: 'Cancel' });
-  await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
-  await vi.waitFor(() => expect(held).toHaveLength(1));
-  expect(cancel).toHaveAttribute('aria-disabled', 'true');
-  expect(cancel).not.toBeDisabled();
-  await user.keyboard('{Escape}');
-  await user.click(cancel);
-  expect(screen.getByRole('alertdialog')).toBe(dialog);
-  held[0]!(503, busy);
-  expect(await within(dialog).findByRole('alert')).toHaveTextContent(busy.error.message);
-  expect(cancel).not.toHaveAttribute('aria-disabled');
-  await user.keyboard('{Escape}');
-  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
-  await user.click(screen.getByRole('button', { name: 'Delete Overdue work orders' }));
-  await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' }));
-  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
-  expect(fetchMock.mock.calls.filter((c) => c[1]?.method === 'DELETE')).toHaveLength(1);
-});
-
-test('a deleted report is dropped from what was read of it, so its address says it is gone at once', async () => {
-  mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t20/reports': { body: two }, 'DELETE /api/reports/rp3': { status: 204 } });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(reportKey('rp3'), { report: { id: 'rp3' } });
-  client.setQueryData(reportRunKey('rp3', 1), { kind: 'list' });
-  client.setQueryData(reportRunKey('rp3', 2), { kind: 'list' });
-  client.setQueryData(reportKey('rp1'), { report: { id: 'rp1' } });
-  client.setQueryData(reportRunKey('rp1', 1), { kind: 'list' });
-  renderApp(<ReportsSection table={workOrders} />, '/', client);
-  const user = userEvent.setup();
-  await user.click(await screen.findByRole('button', { name: 'Delete Overdue work orders' }));
-  await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
-  await vi.waitFor(() => expect(screen.getByRole('heading', { name: 'Reports' })).toHaveFocus());
-  expect(client.getQueryCache().findAll({ queryKey: reportKey('rp3') })).toEqual([]);
-  expect(client.getQueryCache().findAll({ queryKey: ['report-run', 'rp3'] })).toEqual([]);
-  // Another report's are kept (and asked for again where shown).
-  expect(client.getQueryData(reportKey('rp1'))).toEqual({ report: { id: 'rp1' } });
-  expect(client.getQueryData(reportRunKey('rp1', 1))).toEqual({ kind: 'list' });
 });
 
 test('the app page lists its reports after its forms and before its tables, each opening the report', async () => {

@@ -157,8 +157,8 @@ test('a checkbox default, a choice default and Keep for the next entry are sent,
   await vi.waitFor(() => expect(sent('POST')).toHaveLength(1));
   expect(sent('POST')[0].fields).toEqual([e('f_k_text', { keep: true }), e('f_k_num'), e('f_k_date'), e('f_k_check', { default: true }),
     e('f_k_small', { default: 'M' }), e('f_k_big')]);
-  // Saved: back on the table's page, without being asked about leaving.
-  expect(await screen.findByRole('button', { name: 'Rename table Checks' })).toBeInTheDocument();
+  // Saved: on the Build page, without being asked about leaving.
+  expect(await screen.findByRole('heading', { level: 1, name: 'Build' })).toBeInTheDocument();
   expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
 });
 
@@ -220,7 +220,7 @@ test('a save that could not get through says Not saved and offers Try again, kee
   await user.click(within(alert).getByRole('button', { name: 'Try again' }));
   await vi.waitFor(() => expect(sent('POST')).toHaveLength(2));
   expect(sent('POST')[1]).toEqual(sent('POST')[0]);
-  expect(await screen.findByRole('button', { name: 'Rename table Loads' })).toBeInTheDocument();
+  expect(await screen.findByRole('heading', { level: 1, name: 'Build' })).toBeInTheDocument();
 });
 
 test('Save, Try again and Reload the table are held while their request is out, with focus kept on them', async () => {
@@ -342,21 +342,21 @@ test('leaving with a changed design asks first', async () => {
   const user = userEvent.setup();
   await screen.findByRole('heading', { name: 'New form' });
   await user.click(within(line('Ticket')).getByRole('button', { name: 'Move down' }));
-  await user.click(screen.getByRole('link', { name: 'Back to Loads' }));
+  await user.click(screen.getByRole('link', { name: 'Back to Build' }));
   const ask = await screen.findByRole('alertdialog', { name: 'Leave this page? The changes to this form will be lost.' });
   await user.click(within(ask).getByRole('button', { name: 'Stay' }));
   expect(screen.getByRole('heading', { name: 'New form' })).toBeInTheDocument();
   await user.click(within(line('Ticket')).getByRole('button', { name: 'Move up' }));
   // Back as it opened: nothing to lose, so nothing is asked.
-  await user.click(screen.getByRole('link', { name: 'Back to Loads' }));
-  expect(await screen.findByRole('button', { name: 'Rename table Loads' })).toBeInTheDocument();
+  await user.click(screen.getByRole('link', { name: 'Back to Build' }));
+  expect(await screen.findByRole('heading', { level: 1, name: 'Build' })).toBeInTheDocument();
 });
 
 test('a table with no fields to fill in says so and offers no Save', async () => {
   const onlyFormula: TableDef = { ...loads, fields: loads.fields.filter((f) => f.id === 'f_net') };
   mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t12': { body: onlyFormula } });
   renderApp(<App />, '/tables/t12/forms/new');
-  expect(await screen.findByText('This table has no fields to fill in yet. Add a field on the table page first.')).toBeInTheDocument();
+  expect(await screen.findByText('This table has no fields to fill in yet. Add a field in Build first.')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
 });
 

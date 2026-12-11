@@ -525,7 +525,7 @@ test('leaving with typed values asks first; Stay keeps them and Leave goes', asy
   expect(screen.getByLabelText('Ticket')).toHaveValue('T-101');
   await user.click(screen.getByRole('link', { name: 'Back to tables' }));
   await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Leave' }));
-  expect(await screen.findByRole('button', { name: 'New table' })).toBeInTheDocument();
+  expect(await screen.findByRole('link', { name: 'Build' })).toBeInTheDocument();
 });
 
 test('typing a value and taking it back out is no change', async () => {
@@ -555,7 +555,7 @@ test('an untouched entry, or a fresh one holding only kept values, leaves withou
   window.dispatchEvent(again);
   expect(again.defaultPrevented).toBe(false);
   await user.click(screen.getByRole('link', { name: 'Back to tables' }));
-  expect(await screen.findByRole('button', { name: 'New table' })).toBeInTheDocument();
+  expect(await screen.findByRole('link', { name: 'Build' })).toBeInTheDocument();
   expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
 });
 

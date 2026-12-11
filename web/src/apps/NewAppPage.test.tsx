@@ -48,7 +48,7 @@ test('the page offers Start empty and the three templates, each with its sentenc
   expect(name).toHaveValue('Hauling 2026');
   await user.click(within(group).getByRole('radio', { name: 'Load sheets' }));
   await user.click(screen.getByRole('button', { name: 'Create' }));
-  expect(await screen.findByRole('button', { name: 'Rename app Loads' })).toBeInTheDocument();
+  expect(await screen.findByRole('heading', { level: 1, name: 'Loads' })).toBeInTheDocument();
   expect(posts()).toEqual([{ name: 'Hauling 2026', template: 'load-sheets' }]);
   await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
 });
@@ -59,7 +59,7 @@ test('Start empty sends the name alone', async () => {
   const user = userEvent.setup();
   await user.type(await screen.findByLabelText('App name'), 'Shop');
   await user.click(screen.getByRole('button', { name: 'Create' }));
-  await screen.findByRole('button', { name: 'Rename app Loads' });
+  await screen.findByRole('heading', { level: 1, name: 'Loads' });
   expect(posts()).toEqual([{ name: 'Shop' }]);
 });
 
@@ -110,7 +110,7 @@ test('while the templates load the page says so, and an empty app can be made wi
   expect(screen.getByRole('radio', { name: 'Start empty' })).toBeChecked();
   await user.type(name, 'Loads');
   await user.click(screen.getByRole('button', { name: 'Create' }));
-  await screen.findByRole('button', { name: 'Rename app Loads' });
+  await screen.findByRole('heading', { level: 1, name: 'Loads' });
   expect(posts()).toEqual([{ name: 'Loads' }]);
   gate('GET /api/templates').release();
 });
@@ -176,7 +176,7 @@ test('pressing Enter in the name box while the app is being made sends nothing m
   await user.type(name, 'Loads{Enter}');
   await user.type(name, '{Enter}');
   gate('POST /api/apps').release();
-  await screen.findByRole('button', { name: 'Rename app Loads' });
+  await screen.findByRole('heading', { level: 1, name: 'Loads' });
   expect(posts()).toEqual([{ name: 'Loads' }]);
 });
 
@@ -197,7 +197,7 @@ test('a lost answer to Create reads the apps list again: an app made by it is la
   const held = gate('POST /api/apps');
   mockApiGated({ ...base, 'POST /api/apps': lostPost }, []);
   held.release();
-  expect(await screen.findByRole('button', { name: 'Rename app Loads' })).toBeInTheDocument();
+  expect(await screen.findByRole('heading', { level: 1, name: 'Loads' })).toBeInTheDocument();
   expect(posts()).toHaveLength(1);
   await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
 });
@@ -217,7 +217,7 @@ test('a lost answer to Create when the list holds no new app says the app is not
   expect(screen.getByLabelText('App name')).toHaveValue('Shop');
   mockApi({ ...base, 'POST /api/apps': { status: 201, body: { id: 'app9', name: 'Loads' } } });
   await user.click(create);
-  await screen.findByRole('button', { name: 'Rename app Loads' });
+  await screen.findByRole('heading', { level: 1, name: 'Loads' });
   expect(posts()).toHaveLength(2);
 });
 
@@ -250,7 +250,7 @@ test('when the apps list cannot be read before Create, nothing is sent: the page
   expect(posts()).toHaveLength(0);
   mockApi({ ...base, 'POST /api/apps': { status: 201, body: made } });
   await user.click(create);
-  await screen.findByRole('button', { name: 'Rename app Loads' });
+  await screen.findByRole('heading', { level: 1, name: 'Loads' });
   expect(posts()).toEqual([{ name: 'Loads' }]);
 });
 
@@ -302,7 +302,7 @@ test('after a lost answer, a press refused because the name is now taken lands o
   // The app was committed after the list was read again.
   mockApi({ ...base, 'POST /api/apps': { status: 409, body: { error: { code: 'conflict', message: 'An app named "Loads" already exists' } } } });
   await user.click(create);
-  expect(await screen.findByRole('button', { name: 'Rename app Loads' })).toBeInTheDocument();
+  expect(await screen.findByRole('heading', { level: 1, name: 'Loads' })).toBeInTheDocument();
   await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
   expect(posts()).toHaveLength(2);
 });
@@ -335,7 +335,7 @@ test('two presses of Create in one moment read the list once and send one Create
   await waitFor(() => expect(posts()).toHaveLength(1));
   expect(appsReads()).toBe(1);
   gate('POST /api/apps').release();
-  await screen.findByRole('button', { name: 'Rename app Loads' });
+  await screen.findByRole('heading', { level: 1, name: 'Loads' });
   expect(posts()).toHaveLength(1);
 });
 
@@ -352,7 +352,7 @@ test('Enter twice in one moment reads the list once and sends one Create', async
   // One read before the press; the other is the read on the way to the app.
   expect(appsReads()).toBe(1);
   gate('POST /api/apps').release();
-  await screen.findByRole('button', { name: 'Rename app Loads' });
+  await screen.findByRole('heading', { level: 1, name: 'Loads' });
   expect(posts()).toHaveLength(1);
 });
 
@@ -367,7 +367,7 @@ test('two lost answers in a row: the second press\'s read again finds the app th
   // The first press's app was committed late: the second press's list already holds it, and its answer is lost too.
   mockApi({ ...base, 'POST /api/apps': lostPost });
   await user.click(create);
-  expect(await screen.findByRole('button', { name: 'Rename app Loads' })).toBeInTheDocument();
+  expect(await screen.findByRole('heading', { level: 1, name: 'Loads' })).toBeInTheDocument();
   await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
   expect(posts()).toHaveLength(2);
 });

@@ -26,12 +26,12 @@ const puts = () => fetchMock.mock.calls.filter((c) => c[1]?.method === 'PUT').ma
 const announced = () => screen.getAllByRole('status').map((el) => el.textContent).join(' | ');
 const CHANGED = 'Someone else changed the home page while you were choosing.';
 
-test('the app\'s reports under their tables, each with Show on home page; the chosen ones in order with Move up and Move down; Save sends the list and opens the app page with focus on its heading', async () => {
+test('the app\'s reports under their tables, each with Show on home page; the chosen ones in order with Move up and Move down; Save sends the list and opens the Build page', async () => {
   mockApi({ ...base, 'PUT /api/apps/app1/home': { body: { reportIds: ['rp4', 'rp1'], version: 4 } } });
   renderApp(<App />, '/apps/app1/home');
   const user = userEvent.setup();
   expect(await screen.findByRole('heading', { level: 1, name: 'Choose reports' })).toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'Back to Shop' })).toHaveAttribute('href', '/apps/app1');
+  expect(screen.getByRole('link', { name: 'Back to Build' })).toHaveAttribute('href', '/apps/app1/build');
   expect(screen.getByText('The home page shows up to 8 reports, in the order given here.')).toBeInTheDocument();
   expect(within(group('Loads')).getAllByRole('group').map((g) => within(g).getByRole('checkbox')).map((c) => (c as HTMLInputElement).checked)).toEqual([false, true]);
   expect(within(group('Work Orders')).getAllByRole('checkbox').map((c) => (c as HTMLInputElement).checked)).toEqual([true, false]);
@@ -168,13 +168,13 @@ test('leaving with a changed choice asks first; with nothing changed it does not
   const user = userEvent.setup();
   await screen.findByRole('heading', { level: 1, name: 'Choose reports' });
   await user.click(tick('Loads by day'));
-  await user.click(screen.getByRole('link', { name: 'Back to Shop' }));
+  await user.click(screen.getByRole('link', { name: 'Back to Build' }));
   const prompt = await screen.findByRole('alertdialog', { name: LEAVE_HOME });
   await user.click(within(prompt).getByRole('button', { name: 'Stay' }));
   expect(tick('Loads by day')).toBeChecked();
   // Put back as it was, there is nothing to lose.
   await user.click(tick('Loads by day'));
-  await user.click(screen.getByRole('link', { name: 'Back to Shop' }));
+  await user.click(screen.getByRole('link', { name: 'Back to Build' }));
   expect(await screen.findByRole('button', { name: 'Rename app Shop' })).toBeInTheDocument();
   expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
 });

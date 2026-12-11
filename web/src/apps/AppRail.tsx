@@ -5,7 +5,7 @@ import type { AppDef, AutomationView, FormView, ReportView, RoleDef, TableDef } 
 import type { ImportView } from '@tabulary/shared/import';
 import { designsApp, rightsOf } from '../access';
 import { api, ApiFailure } from '../api/client';
-import { automationKey, automationsKey, fetchAutomations } from '../automations/api';
+import { automationKey } from '../automations/api';
 import { appFormsKey, fetchAppForms, formKey } from '../forms/api';
 import { importKey } from '../import/api';
 import { appReportsKey, fetchAppReports, reportKey } from '../reports/api';
@@ -13,6 +13,7 @@ import { roleKey } from '../roles/api';
 import { useSeeingAs } from '../roles/seeAs';
 import { fetchAppTables, tableKey, tablesKey } from '../tables/useRecords';
 import { APPS_KEY } from './AppListPage';
+import { AppsIcon, WrenchIcon } from './icons';
 import { railPlace, type RailCurrent, type RailPlace } from './railPlace';
 
 /** The key under which a page that does not have its app in its address loads the item that leads to it. */
@@ -56,7 +57,8 @@ function useAppOf(place: RailPlace): { appId: string; current: RailCurrent } | n
     case 'import': {
       const view = item.data as ImportView;
       // A file imported into a table is of that table.
-      return { appId: view.appId, current: view.target.kind === 'table' ? { kind: 'table', id: view.target.tableId } : place.current };
+      // A new table made from a file is made in Build.
+      return { appId: view.appId, current: view.target.kind === 'table' ? { kind: 'table', id: view.target.tableId } : { kind: 'build' } };
     }
     default: return null;
   }
@@ -82,8 +84,8 @@ function writeMode(mode: RailMode): void {
   }
 }
 
-type GroupKind = 'tables' | 'forms' | 'reports' | 'automations';
-const GROUP_OF: Record<string, GroupKind | undefined> = { table: 'tables', form: 'forms', report: 'reports', automation: 'automations', runs: 'automations' };
+type GroupKind = 'forms' | 'reports' | 'tables';
+const GROUP_OF: Record<string, GroupKind | undefined> = { table: 'tables', form: 'forms', report: 'reports' };
 
 const ICON = { width: 18, height: 18, viewBox: '0 0 18 18', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true, focusable: false, className: 'rail-icon' } as const;
 
@@ -92,7 +94,6 @@ function GroupIcon({ kind }: { kind: GroupKind }) {
     case 'tables': return <svg {...ICON}><rect x="2" y="3" width="14" height="12" rx="1.5" /><path d="M2 7.5h14M2 11.5h14M7 3v12" /></svg>;
     case 'forms': return <svg {...ICON}><path d="M4 2.5h8l3 3v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-12a1 1 0 0 1 1-1z" /><path d="M6 8h6M6 11h6M6 14h3" /></svg>;
     case 'reports': return <svg {...ICON}><path d="M2.5 15.5h13" /><path d="M4.5 15.5v-5M9 15.5v-9M13.5 15.5v-7" /></svg>;
-    case 'automations': return <svg {...ICON}><path d="M10 1.5L3.5 10h4.5l-1 6.5L14.5 8H10z" /></svg>;
   }
 }
 
@@ -191,7 +192,6 @@ function Rail({ place, mode, setMode }: { place: RailPlace; mode: RailMode; setM
   // The ways to change the app are the page's too: offered only where the apps list says the reader designs it.
   useSeeingAs();
   const design = designsApp(apps.data, appId);
-  const automations = useQuery({ queryKey: automationsKey(appId), queryFn: () => fetchAutomations(appId), enabled: known && design });
   const app = apps.data?.find((a) => a.id === appId);
   const here = (kind: RailCurrent['kind'], id?: string) => current.kind === kind && (id === undefined || ('id' in current && current.id === id));
   // An item or an app that is not there has no rail.
@@ -208,19 +208,13 @@ function Rail({ place, mode, setMode }: { place: RailPlace; mode: RailMode; setM
   const tableLinks = tables.data?.map((t) => <Item key={t.id} to={`/tables/${t.id}`} current={here('table', t.id)}>{t.name}</Item>) ?? [];
   const formLinks = fillable.map((f) => <Item key={f.id} to={`/forms/${f.id}`} current={here('form', f.id)}>{f.name}</Item>);
   const reportLinks = reports.data?.map((r) => <Item key={r.id} to={`/reports/${encodeURIComponent(r.id)}`} current={here('report', r.id)}>{r.name}</Item>) ?? [];
-  const automationLinks = design
-    ? [
-        ...(automations.data ?? []).map((a) => <Item key={a.id} to={`/automations/${encodeURIComponent(a.id)}/edit`} current={here('automation', a.id)}>{a.name}</Item>),
-        <Item key="runs" to={`${appPath}/automations/runs`} current={here('runs')}>Run log</Item>,
-      ]
-    : [];
   const groups: { kind: GroupKind; title: string; links: ReactNode[] }[] = [
-    { kind: 'tables', title: 'Tables', links: tableLinks },
     { kind: 'forms', title: 'Forms', links: formLinks },
     { kind: 'reports', title: 'Reports', links: reportLinks },
-    { kind: 'automations', title: 'Automations', links: automationLinks },
+    { kind: 'tables', title: 'Tables', links: tableLinks },
   ];
-  const shown = groups.filter((g) => g.links.length > 0 && (g.kind !== 'automations' || (design && apps.data)));
+  const shown = groups.filter((g) => g.links.length > 0);
+  const showBuild = design && apps.data !== undefined;
   const toggle = (
     <div className="rail-top">
       <button
@@ -264,6 +258,19 @@ function Rail({ place, mode, setMode }: { place: RailPlace; mode: RailMode; setM
               {g.links}
             </StripGroup>
           ))}
+          {/* The way out of the app and, for those who design it, into Build, at the foot of the strip. */}
+          <div className="rail-strip-end">
+            {showBuild ? (
+              <Link to={`${appPath}/build`} className="rail-icon-link" aria-label="Build" title="Build" aria-current={here('build') ? 'page' : undefined}>
+                <WrenchIcon className="rail-icon" />
+              </Link>
+            ) : null}
+            {known && tables.data ? (
+              <Link to="/apps" className="rail-icon-link" aria-label="All apps" title="All apps">
+                <AppsIcon className="rail-icon" />
+              </Link>
+            ) : null}
+          </div>
         </div>
       </nav>
     );
@@ -276,25 +283,31 @@ function Rail({ place, mode, setMode }: { place: RailPlace; mode: RailMode; setM
           <Link to={appPath} className="rail-app" aria-current={here('app') ? 'page' : undefined}>{app?.name ?? 'App'}</Link>
         ) : null}
         {shown.map((g) => <Group key={g.kind} kind={g.kind} title={g.title}>{g.links}</Group>)}
-        {design && apps.data ? (
-          <ul className="rail-pair">
-            <Item to={`${appPath}/roles`} current={here('roles')}>Roles</Item>
-            <Item to={`${appPath}/people`} current={here('people')}>People</Item>
+        {known && tables.data ? (
+          <ul className="rail-end">
+            {showBuild ? (
+              <li>
+                <Link to={`${appPath}/build`} className="rail-link rail-build" aria-current={here('build') ? 'page' : undefined}>
+                  <WrenchIcon className="rail-icon" /><span>Build</span>
+                </Link>
+              </li>
+            ) : null}
+            <Item to="/apps" current={false}>All apps</Item>
           </ul>
         ) : null}
-        {known && tables.data ? <ul className="rail-end"><Item to="/apps" current={false}>All apps</Item></ul> : null}
       </div>
     </nav>
   );
 }
 
 /**
- * The rail down the left of an app's pages at a desk: its tables, forms, reports and, for those who design it, its
- * automations, roles and people, with the page a person is on marked. Drawn by the layout only at desk width. It holds its
+ * The rail down the left of an app's pages at a desk: its forms, reports and tables and, for those who design it, the way
+ * to Build, with the page a person is on marked. Drawn by the layout only at desk width. It holds its
  * place, empty, while the page finds out its app, and is gone when the page's item is not there.
  */
 export function AppRail() {
-  const place = railPlace(useLocation().pathname);
+  const { pathname, search } = useLocation();
+  const place = railPlace(pathname, search);
   const [mode, setModeState] = useState<RailMode>(readMode);
   const setMode = useCallback((next: RailMode) => {
     setModeState(next);

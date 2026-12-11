@@ -6,6 +6,7 @@ import { ADMIN_ROLE_NAME } from '@tabulary/shared/roles';
 import { ApiFailure } from '../api/client';
 import { isSessionEnded } from '../auth/session';
 import { SAVED_HOME } from '../apps/AppPage';
+import { buildPath } from '../apps/buildPath';
 import { useAuth } from '../auth/AuthProvider';
 import { ConfirmDialog } from '../tables/Dialogs';
 import { holdProps } from '../tables/hold';
@@ -180,7 +181,7 @@ function Roles({ appId }: { appId: string }) {
 
   return (
     <section className="page roles-page">
-      <Link className="back" to={`/apps/${encodeURIComponent(appId)}`}>{app ? `Back to ${app.name}` : 'Back to the app'}</Link>
+      <Link className="back" to={buildPath(appId)}>Back to Build</Link>
       <h1 ref={heading} tabIndex={-1}>Roles</h1>
       <p role="status" className="hint">{loading ? LOADING : ''}</p>
       {failure ? (

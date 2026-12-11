@@ -193,11 +193,11 @@ test('leaving after a change asks first; Stay keeps the page and what was typed'
   const user = userEvent.setup();
   await screen.findByRole('heading', { name: 'New table from a file' });
   await user.type(within(column('Tons')).getByLabelText('Field name'), ' hauled');
-  await user.click(screen.getByRole('link', { name: 'Back to the app' }));
+  await user.click(screen.getByRole('link', { name: 'Back to Build' }));
   const ask = await screen.findByRole('alertdialog', { name: LEAVE_FIELDS });
   await user.click(within(ask).getByRole('button', { name: 'Stay' }));
   expect(within(column('Tons')).getByLabelText('Field name')).toHaveValue('Tons hauled');
-  await user.click(screen.getByRole('link', { name: 'Back to the app' }));
+  await user.click(screen.getByRole('link', { name: 'Back to Build' }));
   await user.click(within(await screen.findByRole('alertdialog', { name: LEAVE_FIELDS })).getByRole('button', { name: 'Leave' }));
   await vi.waitFor(() => expect(screen.queryByRole('heading', { name: 'New table from a file' })).toBeNull());
 });
@@ -543,7 +543,7 @@ test('coming back from the check page, the table sent with Check is the person\'
   const first = renderApp(<App />, '/imports/imp2', client);
   const user = userEvent.setup();
   await screen.findByRole('heading', { name: 'New table from a file' });
-  await user.click(screen.getByRole('link', { name: 'Back to the app' }));
+  await user.click(screen.getByRole('link', { name: 'Back to Build' }));
   await vi.waitFor(() => expect(screen.queryByRole('heading', { name: 'New table from a file' })).toBeNull());
   expect(screen.queryByRole('alertdialog')).toBeNull();
   first.unmount();

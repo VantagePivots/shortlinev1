@@ -7,6 +7,7 @@ import { designsApp } from '../access';
 import { PausedDesignPage, designsWhenOpen } from '../designGate';
 import { api, ApiFailure, UNEXPECTED } from '../api/client';
 import { APPS_KEY } from '../apps/AppListPage';
+import { buildPath } from '../apps/buildPath';
 import { useBarPadding } from '../forms/FormEditor';
 import { useLeaveGuard } from '../forms/useLeaveGuard';
 import { AppScope } from '../people/api';
@@ -28,7 +29,7 @@ export const LEAVE_AUTOMATION = 'Leave this page? The changes to this automation
 export const AUTOMATION_NAME_NEEDED = 'Give the automation a name';
 /** Beside Save while a save is out. */
 export const SAVING_AUTOMATION = 'Saving the automation...';
-/** After a save answered that the automation no longer exists; offered with `Back to the app`. */
+/** After a save answered that the automation no longer exists; offered with `Back to Build`. */
 export const AUTOMATION_DELETED = "This automation was deleted while you were changing it, so it can't be saved. What you made is still shown here.";
 /** The new-automation page of an app with no table. */
 export const NO_TABLES = 'This app has no tables yet. Make a table first, then an automation for it.';
@@ -152,7 +153,7 @@ function NoTables({ appId, takeFocus }: { appId: string; takeFocus: boolean }) {
   return (
     <Page title="New automation" headingRef={heading}>
       <p>{NO_TABLES}</p>
-      <Link className="button" to={appPage(appId)}>Back to the app</Link>
+      <Link className="button" to={appPage(appId)}>Back to Build</Link>
     </Page>
   );
 }
@@ -251,7 +252,7 @@ function EditAutomationPage({ automationId }: { automationId: string }) {
     readAgain={() => queryClient.fetchQuery({ queryKey: automationKey(automationId), queryFn: () => fetchAutomation(automationId), staleTime: 0, gcTime: 0 })} />;
 }
 
-const appPage = (appId: string) => `/apps/${encodeURIComponent(appId)}`;
+const appPage = buildPath;
 
 /** The app's automations named `name` (as the server compares names: trimmed, in any case), each read whole. */
 async function readNamed(appId: string, name: string): Promise<AutomationDef[]> {
@@ -472,7 +473,7 @@ function Designer({ appId, table: startTable, tables, list, automation, focusHea
     }
   }
 
-  /** On to the app page, as after every save; `firstTime`: a save whose answer was lost went through, and the page says so. */
+  /** On to the Build page, as after every save; `firstTime`: a save whose answer was lost went through, and the page says so. */
   async function saved(firstTime: boolean) {
     await refreshAutomations(queryClient, appId);
     leave.allowLeave();
@@ -537,7 +538,7 @@ function Designer({ appId, table: startTable, tables, list, automation, focusHea
     // A person condition picks from the people of the app.
     <AppScope.Provider value={appId}>
       <section className="page report-design automation-design">
-        <Link className="back" to={appPage(appId)}>Back to the app</Link>
+        <Link className="back" to={appPage(appId)}>Back to Build</Link>
         <h1 ref={heading} tabIndex={-1}>{automation ? `Edit ${automation.name}` : 'New automation'}</h1>
         <form noValidate onSubmit={(e) => { e.preventDefault(); void submit(); }}>
           <div data-name>
@@ -583,7 +584,7 @@ function Designer({ appId, table: startTable, tables, list, automation, focusHea
                 <span>{alert}</span>
                 {failure?.tryAgain ? <button type="button" {...hold} onClick={() => { if (!saving) void submit(); }}>Try again</button> : null}
                 {failure?.overwrite ? <button type="button" disabled={!canSave} {...hold} onClick={() => { if (!saving) void saveOver(); }}>Save over their changes</button> : null}
-                {failure?.gone ? <Link className="button" to={appPage(appId)}>Back to the app</Link> : null}
+                {failure?.gone ? <Link className="button" to={appPage(appId)}>Back to Build</Link> : null}
               </div>
             ) : null}
             {/* Says why Save is off as the reason appears or changes, and the server's words about a part after a save; an

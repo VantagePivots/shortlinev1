@@ -8,7 +8,6 @@ import { CHART_MESSAGES } from '../reports/chartModel';
 import { tileCutText } from '../reports/ReportTile';
 import { appTables, KUBOTA, loadsByUnitResult, loadsByUnitView, loadsResult, loadsView, manyGroups, openPage1, openView, order } from '../reports/fixtures';
 import { mockApi, mockApiGated, owner, renderApp, type Gate } from '../test-utils';
-import { HOME_INVITE } from './HomeTiles';
 
 const five: ListResult = { ...openPage1, pageSize: 5, pages: 21, records: openPage1.records.slice(0, 5),
   groups: [{ ...openPage1.groups![0]! }, { ...openPage1.groups![1]!, size: 2 }] };
@@ -66,7 +65,8 @@ test('the chosen reports are tiles in the order chosen: a list\'s first records 
 
   // Each tile ran its own report once, a page of five records.
   expect(asked('/run').sort()).toEqual(['/api/reports/rp1/run?page=1&size=5', '/api/reports/rp2/run?page=1&size=5', '/api/reports/rp3/run?page=1&size=5']);
-  expect(screen.getByRole('link', { name: 'Choose reports' })).toHaveAttribute('href', '/apps/app1/home');
+  // Choosing which reports show is done in Build, not on this page.
+  expect(screen.queryByRole('link', { name: 'Choose reports' })).not.toBeInTheDocument();
 });
 
 test('each tile is read on its own: one still loading says so in its own space while the others are drawn; one that fails says so there, and Try again is held while it runs', async () => {
@@ -110,7 +110,7 @@ test('a report that needs changing says so in its tile with the way to change it
   renderApp(<App />, '/apps/app1');
   const broken = await tile('Open work orders by machine');
   expect(await within(broken).findByText('This report needs changing before it can run.')).toBeInTheDocument();
-  expect(within(broken).getByRole('link', { name: 'Edit report' })).toHaveAttribute('href', '/reports/rp1/edit');
+  expect(within(broken).getByRole('link', { name: 'Edit this report' })).toHaveAttribute('href', '/reports/rp1/edit');
   expect(within(broken).queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
   await vi.waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(1));
   // Nothing is left where the two other reports were: the list holds one item.
@@ -152,15 +152,15 @@ test('a tile whose list has no records says so', async () => {
   expect(await within(await tile('Open work orders by machine')).findByText('No records match this report.')).toBeInTheDocument();
 });
 
-test('an app with no chosen reports invites choosing in one line; nothing of the home is drawn while its list loads or for an app that is gone', async () => {
+test('an app with no chosen reports draws nothing of the home, whether its list is loading or has come, and says nothing about choosing', async () => {
   const gate = mockApiGated({ ...base, 'GET /api/apps/app1/home': { body: { reportIds: [], version: 1 } } }, ['GET /api/apps/app1/home']);
   renderApp(<App />, '/apps/app1');
   expect(await screen.findByRole('link', { name: 'Work Orders' })).toBeInTheDocument();
-  expect(screen.queryByText(HOME_INVITE)).not.toBeInTheDocument();
   expect(screen.queryByRole('link', { name: 'Choose reports' })).not.toBeInTheDocument();
   await act(async () => { gate('GET /api/apps/app1/home').release(); });
-  expect(await screen.findByText('Choose reports to show here.')).toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'Choose reports' })).toHaveAttribute('href', '/apps/app1/home');
+  await vi.waitFor(() => expect(asked('/api/apps/app1/home')).toHaveLength(1));
+  expect(screen.queryByText('Choose reports to show here.')).not.toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: 'Choose reports' })).not.toBeInTheDocument();
   expect(screen.queryByRole('article')).not.toBeInTheDocument();
   expect(screen.queryByRole('heading', { name: 'Chosen reports' })).not.toBeInTheDocument();
 });
@@ -190,7 +190,7 @@ test('a home list that is not found draws nothing; one that cannot be read says 
   await act(async () => { gate('GET /api/apps/app1/home').release(); });
   expect(await tile('Open work orders by machine')).toBeInTheDocument();
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-  await vi.waitFor(() => expect(screen.getByRole('link', { name: 'Choose reports' })).toHaveFocus());
+  await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'Shop' })).toHaveFocus());
 });
 
 test('a report saved or deleted elsewhere in the app reads the home list and every tile again', async () => {
@@ -295,7 +295,7 @@ test('a cut-off summary\'s tile shows its first groups and says there are more w
   expect(many).not.toHaveTextContent('1,000 groups');
 });
 
-test('a Try again answered with a report that is gone puts focus on the next tile\'s name, or on Choose reports when no tile is left', async () => {
+test('a Try again answered with a report that is gone puts focus on the next tile\'s name, or on the page\'s heading when no tile is left', async () => {
   const busy = { status: 503, body: { error: { code: 'busy', message: 'This report took too long to run. Narrow its filter and try again.' } } };
   const gone = { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } };
   const runKey = 'GET /api/reports/rp1/run';
@@ -331,7 +331,7 @@ test('a Try again answered with a report that is gone puts focus on the next til
   await user.click(within(only).getByRole('button', { name: 'Try again' }));
   await answerRun(gate, 2, gone);
   await vi.waitFor(() => expect(screen.queryByRole('article')).not.toBeInTheDocument());
-  await vi.waitFor(() => expect(screen.getByRole('link', { name: 'Choose reports' })).toHaveFocus());
+  await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'Shop' })).toHaveFocus());
 });
 
 test('a Try again for the home list answered that the app is gone puts focus on the page\'s heading', async () => {
@@ -366,28 +366,6 @@ test('a list tile names each record by the first two fields it shows that have t
   expect(Array.from(list.querySelectorAll('.tile-records li')).map((li) => li.textContent)).toEqual(['JD 8245R · 2026-11-20', 'Filter · Kubota M7']);
 });
 
-test('with none chosen, the invitation waits for the app\'s reports and is left out when the app has none to choose', async () => {
-  const empty = { ...base, 'GET /api/apps/app1/home': { body: { reportIds: [], version: 1 } } };
-  const gate = mockApiGated(empty, ['GET /api/apps/app1/reports']);
-  const answered = client();
-  const first = renderApp(<App />, '/apps/app1', answered);
-  await vi.waitFor(() => expect(answered.getQueryState(['app-home', 'app1'])?.status).toBe('success'));
-  expect(await screen.findByRole('link', { name: 'Work Orders' })).toBeInTheDocument();
-  expect(screen.queryByText(HOME_INVITE)).not.toBeInTheDocument();
-  await act(async () => { gate('GET /api/apps/app1/reports').release(); });
-  expect(await screen.findByText(HOME_INVITE)).toBeInTheDocument();
-  expect(asked('/api/apps/app1/reports')).toHaveLength(1);
-  first.unmount();
-
-  mockApi({ ...empty, 'GET /api/apps/app1/reports': { body: [] } });
-  const none = client();
-  renderApp(<App />, '/apps/app1', none);
-  await vi.waitFor(() => expect(none.getQueryState(['app-reports', 'app1'])?.status).toBe('success'));
-  await vi.waitFor(() => expect(none.getQueryState(['app-home', 'app1'])?.status).toBe('success'));
-  expect(screen.queryByText(HOME_INVITE)).not.toBeInTheDocument();
-  expect(screen.queryByRole('link', { name: 'Choose reports' })).not.toBeInTheDocument();
-});
-
 test('two reports of one name under two tables are each described by their table\'s name in the app\'s list', async () => {
   const same = [
     { id: 'a', tableId: 't12', name: 'This week', kind: 'list', columns: [], uses: [], tableName: 'Loads' },
@@ -406,14 +384,13 @@ describe('a role holder', () => {
   const member = { ...base, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop', role: 'member' }] } };
   const viewOnly = { design: false, add: false, change: false, delete: false, export: false, readOnly: [] };
 
-  test('nothing invites a role holder to choose reports', async () => {
+  test('a role holder has no way to choose reports, and none chosen draws no tiles', async () => {
     // The app has reports, none chosen.
     mockApi({ ...member, 'GET /api/apps/app1/home': { body: { reportIds: [], version: 1 } } });
     const answered = client();
     const first = renderApp(<App />, '/apps/app1', answered);
     expect(await screen.findByRole('link', { name: 'Open Loads by day' })).toBeInTheDocument();
     await vi.waitFor(() => expect(answered.getQueryState(['app-home', 'app1'])?.status).toBe('success'));
-    expect(screen.queryByText(HOME_INVITE)).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Choose reports' })).not.toBeInTheDocument();
     expect(document.querySelector('.home-tiles')).toBeNull();
     first.unmount();
@@ -426,12 +403,12 @@ describe('a role holder', () => {
     expect(screen.queryByRole('link', { name: 'Choose reports' })).not.toBeInTheDocument();
   });
 
-  test('a tile that needs fixing says so, and links to Edit report only for someone who may design its table', async () => {
+  test('a tile that needs fixing says so, and links to Edit this report only for someone who may design its table', async () => {
     const broken = { status: 422, body: { error: { code: 'invalid', message: 'This report needs changing before it can run.' } } };
     mockApi({ ...member, 'GET /api/reports/rp1': { body: { ...openView, table: { ...openView.table, access: viewOnly } } }, 'GET /api/reports/rp1/run': broken });
     renderApp(<App />, '/apps/app1');
     const list = await tile('Open work orders by machine');
     expect(await within(list).findByText('This report needs changing before it can run.')).toBeInTheDocument();
-    expect(within(list).queryByRole('link', { name: 'Edit report' })).not.toBeInTheDocument();
+    expect(within(list).queryByRole('link', { name: 'Edit this report' })).not.toBeInTheDocument();
   });
 });

@@ -315,7 +315,7 @@ test('Save is held while the save is out, keeping focus, and a second press send
   await user.keyboard('{Enter}');
   expect(calls('PATCH')).toHaveLength(1);
   gate.release();
-  expect(await screen.findByRole('button', { name: 'Rename table Tractors' })).toBeInTheDocument();
+  expect(await screen.findByRole('heading', { level: 1, name: 'Tractors' })).toBeInTheDocument();
 });
 
 test('a version conflict locks the form until Reload', async () => {
@@ -495,8 +495,8 @@ test('the new-record page links back to the table', async () => {
 describe('a table with nothing to fill in', () => {
   const onlyFormula: TableDef = { ...table, fields: [formula('f_one', 't1', 'One', { k: 'num', v: '1' }, 'number', '1', 0)] };
   test.each([
-    ['no fields', { ...table, fields: [] }, 'This table has no fields yet. Add a field on the table page first.'],
-    ['only calculated fields', onlyFormula, 'This table has no fields to fill in yet. Add a field on the table page first.'],
+    ['no fields', { ...table, fields: [] }, 'This table has no fields yet. Add a field in Build first.'],
+    ['only calculated fields', onlyFormula, 'This table has no fields to fill in yet. Add a field in Build first.'],
   ])('with %s says so and offers no Save', async (_name, def, text) => {
     mockApi({ ...base, 'GET /api/tables/t1': { body: def } });
     renderApp(<App />, '/tables/t1/records/new');

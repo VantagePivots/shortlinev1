@@ -322,7 +322,7 @@ describe('on a phone', () => {
 
   test("the pinned field's menu opens above the grid, not inside its sticky header cell", async () => {
     mockApi({ 'GET /api/me': { body: owner }, 'GET /api/tables/t1/records': { body: { items: [record(1)], nextCursor: null } } });
-    renderApp(<RecordGrid table={table} />);
+    renderApp(<RecordGrid table={table} editing />);
     await userEvent.setup().click(await screen.findByRole('button', { name: 'Field options for Name' }));
     const dialog = screen.getByRole('dialog', { name: 'Field options for Name' });
     expect(dialog.closest('th')).toBeNull();
@@ -1630,7 +1630,7 @@ const jobList = { 'GET /api/me': { body: owner }, 'GET /api/tables/t8/records': 
 
 test('an attachment cell shows the first two files and the count, opens the record, and is neither edited nor sorted by', async () => {
   mockApi(jobList);
-  renderApp(<RecordGrid table={jobs} />);
+  renderApp(<RecordGrid table={jobs} editing />);
   const cell = await screen.findByRole('link', { name: 'Photos for record 1: 3 files' });
   expect(cell).toHaveAttribute('href', '/tables/t8/records/j1');
   expect([...cell.querySelectorAll('img')].map((img) => img.getAttribute('src'))).toEqual(['/api/files/file1/thumb']);
@@ -1720,7 +1720,7 @@ describe('attachments on a phone', () => {
     const user = userEvent.setup();
     renderApp(
       <Routes>
-        <Route path="/tables/t8" element={<RecordGrid table={jobs} />} />
+        <Route path="/tables/t8" element={<RecordGrid table={jobs} editing />} />
         <Route path="/tables/t8/records/:recordId" element={<RecordShown />} />
       </Routes>,
       '/tables/t8',

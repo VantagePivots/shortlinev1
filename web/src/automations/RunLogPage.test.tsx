@@ -40,7 +40,7 @@ test('the run log lists each run with its automation, time, result, record and w
   expect(await screen.findByRole('heading', { level: 1, name: 'Run log' })).toBeInTheDocument();
   expect(screen.getByText(RUNS_AS)).toBeInTheDocument();
   expect(RUNS_AS).toBe('An automation acts as the app, not as a person, so it can read and change records that a person\'s role could not.');
-  expect(screen.getByRole('link', { name: 'Back to the app' })).toHaveAttribute('href', '/apps/app1');
+  expect(screen.getByRole('link', { name: 'Back to Build' })).toHaveAttribute('href', '/apps/app1/build');
   const first = await screen.findByRole('article', { name: 'Add net to inventory, 2026-12-10 06:00' });
   expect(screen.getAllByRole('article').map((a) => a.getAttribute('aria-label'))).toEqual([
     'Add net to inventory, 2026-12-10 06:00', 'Close finished work orders, 2026-12-10 05:58', 'Close finished work orders, 2026-12-10 06:00']);

@@ -22,7 +22,7 @@ export const MOVE_LIST_CHANGED = 'The automations changed since this list was re
 /** On a line whose automation was turned off after failing, or whose last runs failed: to the run log, at its failed runs. */
 export const SEE_FAILED = 'See what failed';
 
-/** The navigation state of arriving from the designer's Save: the app page's Automations heading then takes focus, once. */
+/** The navigation state of arriving from the designer's Save: the Build page's Automations heading then takes focus, once. */
 export const SAVED_AUTOMATION: { readonly savedAutomation: true } = { savedAutomation: true };
 export const arrivedFromAutomation = (state: unknown): boolean =>
   typeof state === 'object' && state !== null && (state as { savedAutomation?: unknown }).savedAutomation === true;
@@ -226,9 +226,17 @@ export function AutomationsSection({ appId, arrived, landing }: { appId: string;
   const automations = list.data;
 
   return (
-    <section ref={sectionBox} className="forms-section automations-section" aria-labelledby={headingId} onFocus={() => { focusIn.current = true; }}
+    <section ref={sectionBox} className="build-box forms-section automations-section" aria-labelledby={headingId} onFocus={() => { focusIn.current = true; }}
       onBlur={(e) => { if (e.relatedTarget instanceof Node && !e.currentTarget.contains(e.relatedTarget)) focusIn.current = false; }}>
-      <h2 id={headingId} ref={heading} tabIndex={-1}>Automations</h2>
+      <div className="build-head">
+        <h2 id={headingId} ref={heading} tabIndex={-1}>Automations</h2>
+        {automations ? (
+          <div className="build-actions">
+            <Link className="button" to={newAutomationPage(appId)}>New automation</Link>
+            <Link className="button" to={runLogPage(appId)}>Run log</Link>
+          </div>
+        ) : null}
+      </div>
       <p role="status" className="hint">{rerunning ? LOADING : ''}</p>
       <p role="status" className="sr-only">{moved}</p>
       {firstTime ? <p role="status" className="hint">{savedNote}</p> : null}
@@ -261,12 +269,6 @@ export function AutomationsSection({ appId, arrived, landing }: { appId: string;
             </li>
           ))}
         </ol>
-      ) : null}
-      {automations ? (
-        <div className="actions">
-          <Link className="button" to={newAutomationPage(appId)}>New automation</Link>
-          <Link className="button" to={runLogPage(appId)}>Run log</Link>
-        </div>
       ) : null}
 
       {deleting ? (

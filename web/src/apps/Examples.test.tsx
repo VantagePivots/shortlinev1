@@ -16,15 +16,15 @@ const removes = () => fetchMock.mock.calls.filter((c) => c[1]?.method === 'POST'
 
 test('an app with example records says so and offers to remove them; with none, or when the count cannot be read, it says nothing', async () => {
   mockApi({ ...base, 'GET /api/apps/app1/examples': { body: { count: 8 } } });
-  const first = renderApp(<App />, '/apps/app1');
+  const first = renderApp(<App />, '/apps/app1/build');
   expect(await screen.findByText(INTRO)).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Remove the example records' })).toBeInTheDocument();
   first.unmount();
   for (const examples of [{ body: { count: 0 } }, { status: 503, body: { error: { code: 'busy', message: 'x' } } }, undefined]) {
     mockApi({ ...base, 'GET /api/apps/app1/examples': examples });
-    const view = renderApp(<App />, '/apps/app1');
-    await screen.findByRole('button', { name: 'Rename app Shop' });
-    await screen.findByText('This app has no tables yet. Use New table to make the first one.');
+    const view = renderApp(<App />, '/apps/app1/build');
+    await screen.findByRole('heading', { level: 1, name: 'Build' });
+    await screen.findByText('This app has no tables yet.');
     expect(screen.queryByText(INTRO)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Remove the example records' })).not.toBeInTheDocument();
     view.unmount();
@@ -33,15 +33,15 @@ test('an app with example records says so and offers to remove them; with none, 
 
 test('a person who may not design the app is not offered the removal', async () => {
   mockApi({ ...base, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop', role: 'member' }] }, 'GET /api/apps/app1/examples': { body: { count: 8 } } });
-  renderApp(<App />, '/apps/app1');
-  await screen.findByText("Your role doesn't open any table of this app yet. Ask the account owner or an app's admin.");
+  renderApp(<App />, '/apps/app1/build');
+  await screen.findByText("This page doesn't exist or you don't have access to it.");
   expect(screen.queryByText(INTRO)).toBeNull();
   expect(screen.queryByRole('button', { name: 'Remove the example records' })).toBeNull();
 });
 
 test('Remove asks first; once every example is gone the part goes, the page says how many were removed, and focus is on the heading', async () => {
   mockApi({ ...base, 'GET /api/apps/app1/examples': { body: { count: 8 } } });
-  renderApp(<App />, '/apps/app1');
+  renderApp(<App />, '/apps/app1/build');
   const user = userEvent.setup();
   await user.click(await screen.findByRole('button', { name: 'Remove the example records' }));
   const dialog = screen.getByRole('alertdialog', { name: QUESTION });
@@ -57,7 +57,7 @@ test('Remove asks first; once every example is gone the part goes, the page says
 
 test('when the count cannot be read after a removal, the page says what was removed and kept, the part stays as last counted, and focus is back on its button', async () => {
   mockApi({ ...base, 'GET /api/apps/app1/examples': { body: { count: 8 } } });
-  renderApp(<App />, '/apps/app1');
+  renderApp(<App />, '/apps/app1/build');
   const user = userEvent.setup();
   const button = await screen.findByRole('button', { name: 'Remove the example records' });
   await user.click(button);
@@ -71,7 +71,7 @@ test('when the count cannot be read after a removal, the page says what was remo
 
 test('when the ones kept are the person\'s own records now, the count read again is 0: the page says how many were kept and why, and the part goes for good', async () => {
   mockApi({ ...base, 'GET /api/apps/app1/examples': { body: { count: 8 } } });
-  renderApp(<App />, '/apps/app1');
+  renderApp(<App />, '/apps/app1/build');
   const user = userEvent.setup();
   await user.click(await screen.findByRole('button', { name: 'Remove the example records' }));
   mockApi({ ...base, 'GET /api/apps/app1/examples': { body: { count: 0 } }, 'POST /api/apps/app1/examples/remove': { body: { removed: 5, changed: 1, linked: 2 } } });
@@ -87,7 +87,7 @@ test('while the removal is out the dialog holds its buttons; a failure is said i
   const gate = mockApiGated({ ...base, 'GET /api/apps/app1/examples': { body: { count: 8 } },
     'POST /api/apps/app1/examples/remove': { status: 503, body: { error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } } } },
   ['POST /api/apps/app1/examples/remove']);
-  renderApp(<App />, '/apps/app1');
+  renderApp(<App />, '/apps/app1/build');
   const user = userEvent.setup();
   await user.click(await screen.findByRole('button', { name: 'Remove the example records' }));
   const dialog = screen.getByRole('alertdialog');
@@ -114,7 +114,7 @@ test('while the removal is out the dialog holds its buttons; a failure is said i
 
 test('a lost answer to Remove reads the count again: with none left the part goes and the page says so', async () => {
   mockApi({ ...base, 'GET /api/apps/app1/examples': { body: { count: 8 } } });
-  renderApp(<App />, '/apps/app1');
+  renderApp(<App />, '/apps/app1/build');
   const user = userEvent.setup();
   await user.click(await screen.findByRole('button', { name: 'Remove the example records' }));
   mockApi({ ...base, 'GET /api/apps/app1/examples': { body: { count: 0 } }, 'POST /api/apps/app1/examples/remove': lost });
@@ -128,7 +128,7 @@ test('a lost answer to Remove reads the count again: with none left the part goe
 
 test('a lost answer to Remove with examples left says how many the server counts, in the dialog, and Remove can be pressed again', async () => {
   mockApi({ ...base, 'GET /api/apps/app1/examples': { body: { count: 8 } } });
-  renderApp(<App />, '/apps/app1');
+  renderApp(<App />, '/apps/app1/build');
   const user = userEvent.setup();
   await user.click(await screen.findByRole('button', { name: 'Remove the example records' }));
   mockApi({ ...base, 'GET /api/apps/app1/examples': { body: { count: 3 } }, 'POST /api/apps/app1/examples/remove': lost });
@@ -146,7 +146,7 @@ test('a lost answer to Remove with examples left says how many the server counts
 
 test('when the count cannot be read after a lost answer either, the dialog says so; its Try again reads the count, never the removal', async () => {
   mockApi({ ...base, 'GET /api/apps/app1/examples': { body: { count: 8 } } });
-  renderApp(<App />, '/apps/app1');
+  renderApp(<App />, '/apps/app1/build');
   const user = userEvent.setup();
   await user.click(await screen.findByRole('button', { name: 'Remove the example records' }));
   const dialog = screen.getByRole('alertdialog');
@@ -172,8 +172,8 @@ test('when the count cannot be read after a lost answer either, the dialog says 
 
 test('a member holding a role sends no request for the example records', async () => {
   mockApi({ ...base, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop', role: 'member' }] }, 'GET /api/apps/app1/examples': { body: { count: 8 } } });
-  renderApp(<App />, '/apps/app1');
-  await screen.findByText("Your role doesn't open any table of this app yet. Ask the account owner or an app's admin.");
+  renderApp(<App />, '/apps/app1/build');
+  await screen.findByText("This page doesn't exist or you don't have access to it.");
   expect(fetchMock.mock.calls.some((c) => String(c[0]).includes('/examples'))).toBe(false);
 });
 
@@ -193,7 +193,7 @@ test('a session that ends during Remove: the dialog stays and the page says noth
     const hit = routes[key];
     return hit ? json(hit.status ?? 200, hit.body ?? {}) : json(404, { error: { code: 'not_found', message: `unmocked ${key}` } });
   });
-  renderApp(<App />, '/apps/app1');
+  renderApp(<App />, '/apps/app1/build');
   const user = userEvent.setup();
   await user.click(await screen.findByRole('button', { name: 'Remove the example records' }));
   ended = true;
@@ -216,7 +216,7 @@ test('a session that ends during Remove: the dialog stays and the page says noth
 test('two presses of Remove in one moment send one removal', async () => {
   const gate = mockApiGated({ ...base, 'GET /api/apps/app1/examples': { body: { count: 8 } },
     'POST /api/apps/app1/examples/remove': { body: { removed: 8, changed: 0, linked: 0 } } }, ['POST /api/apps/app1/examples/remove']);
-  renderApp(<App />, '/apps/app1');
+  renderApp(<App />, '/apps/app1/build');
   const user = userEvent.setup();
   await user.click(await screen.findByRole('button', { name: 'Remove the example records' }));
   const remove = within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove' });
@@ -243,7 +243,7 @@ test('a session that ends while Try again counts the examples: the dialog says n
     const hit = routes[key];
     return hit ? json(hit.status ?? 200, hit.body ?? {}) : json(404, { error: { code: 'not_found', message: `unmocked ${key}` } });
   });
-  renderApp(<App />, '/apps/app1');
+  renderApp(<App />, '/apps/app1/build');
   const user = userEvent.setup();
   await user.click(await screen.findByRole('button', { name: 'Remove the example records' }));
   routes['GET /api/apps/app1/examples'] = lost;

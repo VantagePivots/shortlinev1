@@ -103,7 +103,7 @@ test('the record page keeps what was typed through an ended session, and Try aga
   await signInAgain(user);
   expect(screen.getByRole('alert')).toHaveTextContent(NOT_SAVED);
   await user.click(screen.getByRole('button', { name: 'Try again' }));
-  await screen.findByRole('button', { name: 'Rename table Tractors' });
+  await screen.findByRole('heading', { level: 1, name: 'Tractors' });
   expect(bodies('PATCH /api/tables/t1/records/r1')).toEqual([{ version: 1, values: { [NAME_ID]: 'Tractor 1 edited' } }, { version: 1, values: { [NAME_ID]: 'Tractor 1 edited' } }]);
 });
 
@@ -120,7 +120,7 @@ test('the new-record page keeps what was typed through an ended session, and Try
   await signInAgain(user);
   expect(screen.getByRole('alert')).toHaveTextContent(NOT_SAVED);
   await user.click(screen.getByRole('button', { name: 'Try again' }));
-  await screen.findByRole('button', { name: 'Rename table Tractors' });
+  await screen.findByRole('heading', { level: 1, name: 'Tractors' });
   expect(bodies('POST /api/tables/t1/records')).toEqual([{ values: { [NAME_ID]: 'Tractor 5' } }, { values: { [NAME_ID]: 'Tractor 5' } }]);
 });
 
@@ -184,7 +184,7 @@ test('the designer keeps its changes through an ended session, and Try again sav
   await signInAgain(user);
   expect(screen.getByRole('alert')).toHaveTextContent(NOT_SAVED);
   await user.click(screen.getByRole('button', { name: 'Try again' }));
-  await screen.findByRole('button', { name: 'Rename table Loads' });
+  await screen.findByRole('heading', { level: 1, name: 'Build' });
   const patches = bodies('PATCH /api/forms/fm1');
   expect(patches).toHaveLength(2);
   expect(patches[1]).toEqual(patches[0]);

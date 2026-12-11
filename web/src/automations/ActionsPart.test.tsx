@@ -12,6 +12,7 @@ import { addNet, closeDone, farmTables, summaries, view } from './fixtures';
 
 const base = {
   'GET /api/me': { body: owner }, 'GET /api/apps': { body: [{ id: 'app1', name: 'Shop' }] }, 'GET /api/apps/app1/tables': { body: farmTables },
+  'GET /api/apps/app1/forms': { body: [] }, 'GET /api/apps/app1/reports': { body: [] },
   'GET /api/apps/app1/automations': { body: summaries }, 'GET /api/automations/au2': { body: view(closeDone) },
   'GET /api/tables/t21/records': { body: { items: [machine('1', 'JD 8245R')], nextCursor: null } },
 };
@@ -182,7 +183,7 @@ test('a new automation is saved: while it is out every control of its actions is
   // The app page opens with focus on the Automations heading.
   const heading = await screen.findByRole('heading', { level: 2, name: 'Automations' });
   await vi.waitFor(() => expect(heading).toHaveFocus());
-  expect(screen.getByRole('heading', { level: 1, name: 'Shop' })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { level: 1, name: 'Build' })).toBeInTheDocument();
   expect(screen.queryByRole('alert')).toBeNull();
   expect(posted()).toHaveLength(1);
 });

@@ -122,7 +122,7 @@ test('with no roles yet the page says to make one first, and still offers No rol
   expect(screen.getByRole('link', { name: 'New role' })).toHaveClass('button');
   expect(screen.getByText('Make a role first, then give it to people here.')).not.toContainElement(screen.getByRole('link', { name: 'New role' }));
   expect(screen.getByRole('link', { name: 'Roles' })).toHaveAttribute('href', '/apps/app1/roles');
-  expect(screen.getByRole('link', { name: 'Back to Shop' })).toHaveAttribute('href', '/apps/app1');
+  expect(screen.getByRole('link', { name: 'Back to Build' })).toHaveAttribute('href', '/apps/app1/build');
   expect([...(await screen.findByLabelText('Role of Miguel Ortiz')).querySelectorAll('option')].map((o) => o.textContent)).toEqual(['No role', 'App admin']);
 });
 

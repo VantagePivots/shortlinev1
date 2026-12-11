@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
+import { buildPath } from '../apps/buildPath';
 import type { CellValue, FieldDef, FormDef, FormField, FormFieldInput, FormInput, TableDef } from '@tabulary/shared';
 import { TODAY_DEFAULT, formDesignProblems, isFormInputField } from '@tabulary/shared/forms';
 import { rightsOf } from '../access';
@@ -18,7 +19,7 @@ import { appFormsKey, createForm, fetchForm, formKey, formsKey, updateForm } fro
 import { useLeaveGuard } from './useLeaveGuard';
 
 const TABLE_CHANGED = "This table's fields have changed since this page was opened. Reload the table to carry on; the choices made here are kept.";
-const NO_INPUTS = 'This table has no fields to fill in yet. Add a field on the table page first.';
+const NO_INPUTS = 'This table has no fields to fill in yet. Add a field in Build first.';
 export const LEAVE_DESIGN = 'Leave this page? The changes to this form will be lost.';
 /** Why Save is off, beside it: the name left blank, or a line with a problem. */
 export const NAME_NEEDED = 'Give the form a name';
@@ -311,7 +312,7 @@ function Designer({ table, form, reload, save }: DesignerProps) {
         queryClient.invalidateQueries({ queryKey: formKey(saved.id) }),
       ]);
       leave.allowLeave();
-      navigate(`/tables/${table.id}`);
+      navigate(buildPath(table.appId));
     } catch (err) {
       setFailure(failureOf(err, shownLines.map(({ line }) => line.fieldId)));
       setFailures((n) => n + 1);
@@ -339,7 +340,7 @@ function Designer({ table, form, reload, save }: DesignerProps) {
 
   return (
     <section className="page form-page">
-      <Link className="back" to={`/tables/${table.id}`}>{`Back to ${table.name}`}</Link>
+      <Link className="back" to={buildPath(table.appId)}>Back to Build</Link>
       <h1>{form ? `Edit ${form.name}` : 'New form'}</h1>
       {form ? <p><Link className="button" to={`/forms/${form.id}`}>Fill in</Link></p> : null}
       {!hasInputs ? (

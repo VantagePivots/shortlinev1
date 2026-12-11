@@ -10,6 +10,7 @@ import { ForgotPage } from './auth/ForgotPage';
 import { ResetPage } from './auth/ResetPage';
 import { AppPage } from './apps/AppPage';
 import { AppRail } from './apps/AppRail';
+import { BuildPage } from './apps/BuildPage';
 import { AutomationDesigner } from './automations/AutomationDesigner';
 import { RunLogPage } from './automations/RunLogPage';
 import { HomeChooser } from './apps/HomeChooser';
@@ -114,6 +115,7 @@ export function App() {
         <Route path="/apps" element={<RequireSignIn><AppListPage /></RequireSignIn>} />
         <Route path="/" element={<RequireSignIn><Navigate to="/apps" replace /></RequireSignIn>} />
         <Route path="/apps/:appId" element={<RequireSignIn><AppPage /></RequireSignIn>} />
+        <Route path="/apps/:appId/build" element={<RequireSignIn><BuildPage /></RequireSignIn>} />
         <Route path="/apps/:appId/automations/new" element={<RequireSignIn><AutomationDesigner /></RequireSignIn>} />
         <Route path="/automations/:automationId/edit" element={<RequireSignIn><AutomationDesigner /></RequireSignIn>} />
         <Route path="/apps/:appId/automations/runs" element={<RequireSignIn><RunLogPage /></RequireSignIn>} />

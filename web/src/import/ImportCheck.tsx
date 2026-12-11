@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
 import { useIsMutating, useMutation, useMutationState, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { buildPath } from '../apps/buildPath';
 import {
   automationsText, checkedText, firstProblemsText, IMPORT_LIMITS, IMPORT_MESSAGES, importButtonText, linesText, problemText, roundedText, type ImportView,
 } from '@tabulary/shared/import';
@@ -467,4 +468,4 @@ function messageOf(err: unknown): string {
 /** Where an import's records are: its table, or for a new table the app it was to be made in. */
 const tableOf = (view: ImportView): { to: string; label: string } => (view.target.kind === 'table'
   ? { to: `/tables/${encodeURIComponent(view.target.tableId)}`, label: `Open ${view.target.tableName}` }
-  : { to: `/apps/${encodeURIComponent(view.appId)}`, label: 'Back to the app' });
+  : { to: buildPath(view.appId), label: 'Back to Build' });

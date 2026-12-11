@@ -106,7 +106,7 @@ function ReportScreen({ reportId }: { reportId: string }) {
     );
   }
   const { report, table } = view.data;
-  // Changing the report is offered to someone who may design its table; printing and export, to someone who may export.
+  // Changing the report is offered, as a quiet link, to someone who may design its table; printing and export, to someone who may export.
   const rights = rightsOf(table);
 
   /** Shows another page: the address changes, so Back returns to this one. A press while a page loads waits for it. */
@@ -149,9 +149,9 @@ function ReportScreen({ reportId }: { reportId: string }) {
       <p className="report-words">{describeReport(report, table)}</p>
       <p className="print-only print-stamp">{[me?.accountName, printed].filter(Boolean).join(' · ')}</p>
       {part ? <p className="print-only print-part">{part}</p> : null}
-      {rights.design || rights.export ? (
+      {rights.design ? <p className="quiet-line"><Link className="quiet-link" to={`/reports/${encodeURIComponent(reportId)}/edit`}>Edit this report</Link></p> : null}
+      {rights.export ? (
         <div className="report-actions">
-          {rights.design ? <Link className="button" to={`/reports/${encodeURIComponent(reportId)}/edit`}>Edit report</Link> : null}
           {/* A list prints whole from its print view; a summary, with its chart, prints as this page draws it. */}
           {!rights.export ? null : report.kind === 'list'
             ? <Link className="button" to={reportPrintPath(reportId)}>Print</Link>

@@ -176,7 +176,7 @@ test('a session that ends part way is said with what was read; a report that nee
   const alert = await screen.findByRole('alert');
   expect(alert).toHaveTextContent("The report couldn't be read. This report needs changing before it can run.");
   expect(within(alert).getAllByRole('listitem').map((li) => li.textContent)).toEqual(["Sort 1: Records can't be sorted by this field"]);
-  expect(within(alert).getByRole('link', { name: 'Edit report' })).toHaveAttribute('href', '/reports/rp1/edit');
+  expect(within(alert).getByRole('link', { name: 'Edit this report' })).toHaveAttribute('href', '/reports/rp1/edit');
   expect(within(alert).queryByRole('button')).not.toBeInTheDocument();
   expect(print).not.toHaveBeenCalled();
 });
@@ -245,7 +245,7 @@ test('a summary\'s print address shows the report page; when a print was made is
   mockApi({ 'GET /api/me': { body: owner }, 'GET /api/reports/rp3': { body: loadsByUnitView }, 'GET /api/reports/rp3/run': { body: loadsByUnitResult } });
   renderApp(<App />, '/reports/rp3/print');
   expect(await screen.findByRole('button', { name: 'Print' })).toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'Edit report' })).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Edit this report' })).toBeInTheDocument();
   expect(print).not.toHaveBeenCalled();
   const at = new Date('2026-12-08T20:30:00Z');
   expect([printedText(at, 'America/Los_Angeles'), printedText(at, 'Pacific/Auckland'), printedText(at, 'UTC'), printedText(at, 'Not/AZone')])
@@ -262,7 +262,7 @@ test('leaving while it reads stops the reading and opens no dialog: Back to the 
   await vi.waitFor(() => expect(statusLine()).toHaveTextContent('Read 100 of 250 records...'));
   // Page 2 is out when the person goes back; the report page asks for its own first page.
   await user.click(screen.getByRole('link', { name: 'Back to the report' }));
-  expect(await screen.findByRole('link', { name: 'Edit report' })).toBeInTheDocument();
+  expect(await screen.findByRole('link', { name: 'Edit this report' })).toBeInTheDocument();
   await back.next();
   await back.next();
   expect(await screen.findByRole('link', { name: 'Print' })).toHaveAttribute('href', '/reports/rp1/print');
@@ -443,7 +443,7 @@ test('without the right to export, the print view says so and reads no page', as
   await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'Open work orders by machine' })).toHaveFocus());
 });
 
-test('a print that meets a report needing changes offers Edit report only to someone who may design its table', async () => {
+test('a print that meets a report needing changes offers Edit this report only to someone who may design its table', async () => {
   const crew = { design: false, add: true, change: true, delete: true, export: true, readOnly: [] };
   const second = reading(250, { 1: [{ status: 422, body: { error: { code: 'invalid', message: 'This report needs changing before it can run.', fields: { 'sort.0': "Records can't be sorted by this field" } } } }] },
     { ...openView, table: { ...openView.table, access: crew } });
@@ -452,6 +452,6 @@ test('a print that meets a report needing changes offers Edit report only to som
   await second.next();
   const alert = await screen.findByRole('alert');
   expect(within(alert).getAllByRole('listitem').map((li) => li.textContent)).toEqual(["Sort 1: Records can't be sorted by this field"]);
-  expect(within(alert).queryByRole('link', { name: 'Edit report' })).toBeNull();
+  expect(within(alert).queryByRole('link', { name: 'Edit this report' })).toBeNull();
   expect(print).not.toHaveBeenCalled();
 });

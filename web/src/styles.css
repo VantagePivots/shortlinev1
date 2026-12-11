@@ -579,10 +579,9 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .tile-groups tbody th { min-width: 6.5em; }
 .tile-problem, .tile-empty, .tile-note { margin: 0 0 8px; overflow-wrap: anywhere; }
 .tile-problem[role='alert'] { color: var(--danger); font-weight: 500; }
-.home-invite { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
-.home-invite .hint { margin: 0; }
 /* The app's reports as a compact list: each name a line a finger can press. */
 .app-reports { margin: 0 0 16px; }
+.app-reports:empty { display: none; }
 .report-links h3 { margin: 8px 0 0; font-size: 1rem; color: var(--muted); overflow-wrap: anywhere; }
 .report-links ul { list-style: none; margin: 0 0 8px; padding: 0; }
 .report-links a { display: flex; align-items: center; min-height: var(--tap); color: var(--link); font-weight: 500; overflow-wrap: anywhere; }
@@ -635,14 +634,14 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .print-view .report-table thead th { background: var(--ground); }
 
 /* The boxes that stand on the ground. */
-.panel-body, .panel, .card, .grid-scroll, fieldset.design-line, .report-empty, .report-scroll, .record-card, .chart, .chart-none, .tile, .home-line, fieldset.design-part.role-table, .run-card, fieldset.import-source, .start-from .choice { box-shadow: var(--lift); }
+.panel-body, .panel, .card, .grid-scroll, fieldset.design-line, .report-empty, .report-scroll, .record-card, .build-box, .tile, .home-line, fieldset.design-part.role-table, .run-card, fieldset.import-source, .start-from .choice { box-shadow: var(--lift); }
 
 @media print {
   *, *::before, *::after { box-shadow: none !important; }
   :root { --ground: #ffffff; --paper: #ffffff; --ink: #000000; --muted: #000000; --line: #000000; --rule: #000000; --link: #000000; --accent: #000000; --tint: #ffffff; }
   body { background: #ffffff; }
   main, main:has(.page.wide) { max-width: none; padding: 0; }
-  .topbar, .rail, .banner, .back, .report-actions, .report-range, .export-status, .report-paging, .design-actions, .modal-backdrop, button, .button { display: none !important; }
+  .topbar, .rail, .banner, .back, .quiet-line, .build-link, .report-actions, .report-range, .export-status, .report-paging, .design-actions, .modal-backdrop, button, .button { display: none !important; }
   .print-only { display: block; }
   .print-row { display: table-row; }
   .print-pending { display: none !important; }
@@ -678,9 +677,38 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 }
 @page wide { size: landscape; }
 
-/* Roles and People beside an app's name, for those who may design it */
-.title-links { flex-wrap: wrap; }
-.title-links .button { min-height: var(--tap); }
+/* The Build page: one box for each kind of design, its actions at the right end of the heading row (under it on a phone) */
+.build-page { min-width: 0; }
+.build-page h1, .build-page .back { overflow-wrap: anywhere; }
+.build-of { margin: -8px 0 16px; color: var(--muted); overflow-wrap: anywhere; }
+.build-box { min-width: 0; margin: 0 0 16px; padding: 16px; background: var(--paper); border: 1px solid var(--rule); border-radius: 8px; }
+.build-box > :last-child { margin-bottom: 0; }
+.build-head, .build-subhead { display: flex; flex-direction: column; align-items: stretch; gap: 8px; margin: 0 0 12px; }
+.build-head h2, .build-subhead h3 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.build-subhead h3 { font-size: 1rem; }
+.build-actions { display: flex; flex-wrap: wrap; gap: 8px 12px; }
+.build-box .button, .build-box button { min-height: var(--tap); }
+.build-box .hint { margin: 0 0 12px; }
+.build-box .form-list { margin-bottom: 0; }
+.build-box .form-list li:last-child { border-bottom: 0; }
+.build-group + .build-group { margin-top: 16px; }
+.build-line-text { flex: 1 1 12rem; min-width: 0; display: grid; gap: 2px; }
+.build-line-text .hint { margin: 0; }
+.build-form { margin: 0 0 12px; }
+@media (min-width: 640px) {
+  .build-head, .build-subhead { flex-direction: row; align-items: center; justify-content: space-between; }
+  .build-actions { justify-content: flex-end; }
+}
+.build-box.forms-section { margin-top: 0; }
+/* The page of a table opened to change its fields */
+.fields-notice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin: 8px 0 16px; padding: 8px 12px; background: var(--tint); border-left: 4px solid var(--wheat-deep); border-radius: 4px; }
+.fields-notice p { margin: 0; overflow-wrap: anywhere; }
+.fields-notice .button { min-height: var(--tap); }
+/* The one quiet link a daily page keeps for those who design: a text link, never a button */
+.quiet-line { margin: 0 0 8px; }
+.build-link { margin: 24px 0 0; }
+.quiet-link { display: inline-flex; align-items: center; gap: 6px; min-height: var(--tap); color: var(--link); font-weight: 500; }
+.link-icon { flex: none; }
 .apps-unread { margin-bottom: 16px; }
 .apps-unread .form-alert { margin-bottom: 8px; }
 
@@ -902,8 +930,8 @@ fieldset.start-from { min-width: 0; margin: 0 0 8px; padding: 0; border: 0; }
 .new-app-unsure { margin-bottom: 16px; }
 .new-app .actions { margin-bottom: 8px; }
 /* The app page's example records: the sentence and its button in one bordered block; an empty status line takes no room */
-.examples-part { margin: 0 0 16px; padding: 12px; border: 1px solid var(--rule); border-radius: 8px; overflow-wrap: anywhere; }
-.examples-part p { margin: 0 0 8px; }
+.examples-part { overflow-wrap: anywhere; }
+.examples-part p { margin: 0; }
 .examples-status:empty, .confirm-status:empty { margin: 0; }
 
 /*
@@ -941,17 +969,24 @@ fieldset.start-from { min-width: 0; margin: 0 0 8px; padding: 0; border: 0; }
     display: flex; align-items: center; min-height: 36px; padding: 4px 16px 4px 41px; border-left: 3px solid transparent;
     color: #e8eaee; text-decoration: none; overflow-wrap: anywhere;
   }
-  .rail-pair .rail-link, .rail-end .rail-link { padding-left: 13px; }
+  .rail-end .rail-link { padding-left: 13px; }
+  .rail-build { gap: 10px; }
   .rail-link:hover, .rail-app:hover, .rail-tile:hover { background: rgba(255, 255, 255, 0.06); text-decoration: none; }
   .rail :is(.rail-link, .rail-app, .rail-tile)[aria-current='page'], .rail-icon-button[data-here='true'] { border-left-color: var(--wheat); background: rgba(227, 179, 90, 0.14); color: #ffffff; }
-  .rail-pair { margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(255, 255, 255, 0.08); }
   .rail-end { margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(255, 255, 255, 0.08); }
   .rail-end:first-child { border-top: 0; }
 
   /* Collapsed: a 56 px strip with the app's tile and one button for each group. */
   :has(> .rail[data-rail='closed']) { grid-template-columns: 56px minmax(0, 1fr); }
   .rail[data-rail='closed'] .rail-top { justify-content: center; padding: 8px 0 0; }
-  .rail-strip { position: sticky; top: 0; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 0 24px; }
+  .rail-strip { position: sticky; top: 0; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 0 24px; min-height: calc(100vh - 100px); box-sizing: border-box; }
+  .rail-strip-end { margin-top: auto; display: flex; flex-direction: column; align-items: center; gap: 4px; width: 100%; padding-top: 8px; border-top: 1px solid rgba(255, 255, 255, 0.08); }
+  .rail-icon-link {
+    display: flex; align-items: center; justify-content: center; width: 100%; height: 40px; padding-right: 3px; border-left: 3px solid transparent; box-sizing: border-box;
+    color: #e8eaee; text-decoration: none;
+  }
+  .rail-icon-link:hover { background: rgba(255, 255, 255, 0.06); text-decoration: none; }
+  .rail .rail-icon-link[aria-current='page'] { border-left-color: var(--wheat); background: rgba(227, 179, 90, 0.14); color: #ffffff; }
   .rail-tile {
     display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; margin-bottom: 4px;
     font-family: var(--serif); font-weight: 400; font-synthesis: none; font-size: 22px; line-height: 1; color: #ffffff; text-decoration: none;

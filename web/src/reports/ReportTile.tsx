@@ -128,7 +128,7 @@ export function ReportTile({ reportId, onGone }: { reportId: string; onGone?: ()
             <p className="tile-problem">{REPORT_MESSAGES.needsFixing}</p>
             {/* Changing it is offered only to someone who may design its table. */}
             {report && rightsOf(report.table).design ? (
-              <p><Link className="button" to={`/reports/${encodeURIComponent(reportId)}/edit`} aria-describedby={headingId}>Edit report</Link></p>
+              <p className="quiet-line"><Link className="quiet-link" to={`/reports/${encodeURIComponent(reportId)}/edit`} aria-describedby={headingId}>Edit this report</Link></p>
             ) : null}
           </>
         ) : null}
@@ -140,7 +140,7 @@ export function ReportTile({ reportId, onGone }: { reportId: string; onGone?: ()
 
 /**
  * Where focus goes when a tile whose Try again was pressed turns out to be gone: the next tile's name, else the previous
- * one's, else the way to choose the reports. `place` is where the gone tile was among the tiles.
+ * one's, else nowhere (the page's heading takes it). `place` is where the gone tile was among the tiles.
  */
 function neighbourOf(place: { list: Element; n: number } | null): HTMLElement | null {
   if (!place || !place.list.isConnected) return null;
@@ -148,7 +148,7 @@ function neighbourOf(place: { list: Element; n: number } | null): HTMLElement | 
   const nameIn = (li: Element | undefined) => li?.querySelector<HTMLElement>('h3 a') ?? null;
   for (let n = place.n; n < items.length; n += 1) { const name = nameIn(items[n]); if (name) return name; }
   for (let n = place.n - 1; n >= 0; n -= 1) { const name = nameIn(items[n]); if (name) return name; }
-  return place.list.closest('.home-tiles')?.querySelector<HTMLElement>('.home-choose') ?? null;
+  return null;
 }
 
 function TileResult({ report, table, result }: { report: ReportDef; table: TableDef; result: ListResult | SummaryResult }) {

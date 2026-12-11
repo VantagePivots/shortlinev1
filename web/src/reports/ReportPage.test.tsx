@@ -59,7 +59,7 @@ describe('on a desktop', () => {
     renderApp(<App />, '/reports/rp1');
     expect(await screen.findByRole('heading', { level: 1, name: 'Open work orders by machine' })).toBeInTheDocument();
     expect(screen.getByText('Work Orders where Status is not Done, grouped by Equipment, sorted by Due')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Edit report' })).toHaveAttribute('href', '/reports/rp1/edit');
+    expect(screen.getByRole('link', { name: 'Edit this report' })).toHaveAttribute('href', '/reports/rp1/edit');
     const table = await screen.findByRole('table');
     const rows = rowTexts(table);
     expect(rows.slice(0, 6)).toEqual([
@@ -445,7 +445,7 @@ describe('a list\'s page on paper', () => {
   });
 });
 
-test('a report that needs changing says which part, with Edit report; nothing else is offered', async () => {
+test('a report that needs changing says which part, with Edit this report; nothing else is offered', async () => {
   mockApi({ ...base, 'GET /api/reports/rp1/run': { status: 422, body: { error: { code: 'invalid', message: 'This report needs changing before it can run.',
     fields: { 'filter.0': 'Choose a condition that fits this field', 'sort.0': "Records can't be sorted by this field" } } } } });
   renderApp(<App />, '/reports/rp1');
@@ -454,7 +454,7 @@ test('a report that needs changing says which part, with Edit report; nothing el
   expect(within(alert).getAllByRole('listitem').map((li) => li.textContent))
     .toEqual(['Condition 1: Choose a condition that fits this field', "Sort 1: Records can't be sorted by this field"]);
   expect(within(alert).queryByRole('button')).not.toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'Edit report' })).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Edit this report' })).toBeInTheDocument();
 });
 
 test('every place a report can need changing is named in words', async () => {
@@ -488,7 +488,7 @@ test('no records match: the page says so and offers no pages', async () => {
   expect(screen.queryByRole('navigation', { name: 'Pages' })).not.toBeInTheDocument();
   expect(screen.getByRole('heading', { level: 1, name: 'Open work orders by machine' })).toBeInTheDocument();
   expect(screen.getByText('Work Orders where Status is not Done, grouped by Equipment, sorted by Due')).toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'Edit report' })).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Edit this report' })).toBeInTheDocument();
   expect(screen.queryByRole('table')).not.toBeInTheDocument();
 });
 
@@ -903,7 +903,7 @@ test('a role holder runs a report and cannot change it; Export and Print are the
   const first = renderApp(<App />, '/reports/rp1');
   expect(await screen.findByRole('heading', { level: 1, name: 'Open work orders by machine' })).toBeInTheDocument();
   expect(await screen.findByRole('table')).toBeInTheDocument();
-  expect([screen.queryByRole('link', { name: 'Edit report' }), screen.queryByRole('group', { name: 'Export' }), screen.queryByRole('link', { name: 'Print' }),
+  expect([screen.queryByRole('link', { name: 'Edit this report' }), screen.queryByRole('group', { name: 'Export' }), screen.queryByRole('link', { name: 'Print' }),
     screen.queryByRole('button', { name: 'Print' })]).toEqual([null, null, null, null]);
   // Nothing is left of the actions line with nothing in it.
   expect(document.querySelector('.report-actions')).toBeNull();
@@ -913,7 +913,7 @@ test('a role holder runs a report and cannot change it; Export and Print are the
   const second = renderApp(<App />, '/reports/rp1');
   expect(await screen.findByRole('link', { name: 'Print' })).toHaveAttribute('href', '/reports/rp1/print');
   expect(within(screen.getByRole('group', { name: 'Export' })).getByRole('button', { name: 'CSV file' })).toBeInTheDocument();
-  expect(screen.queryByRole('link', { name: 'Edit report' })).toBeNull();
+  expect(screen.queryByRole('link', { name: 'Edit this report' })).toBeNull();
   second.unmount();
 
   // A summary prints from its own page: its Print button needs the right too.
@@ -924,13 +924,13 @@ test('a role holder runs a report and cannot change it; Export and Print are the
   expect([screen.queryByRole('button', { name: 'Print' }), screen.queryByRole('group', { name: 'Export' })]).toEqual([null, null]);
 });
 
-test('a report that needs changing offers Edit report only to someone who may design its table', async () => {
+test('a report that needs changing offers Edit this report only to someone who may design its table', async () => {
   mockApi({ ...base, 'GET /api/reports/rp1': { body: { ...openView, table: { ...openView.table, access: { design: false, add: true, change: true, delete: true, export: true, readOnly: [] } } } },
     'GET /api/reports/rp1/run': { status: 422, body: { error: { code: 'invalid', message: 'This report needs changing before it can run.', fields: { 'sort.0': "Records can't be sorted by this field" } } } } });
   renderApp(<App />, '/reports/rp1');
   const alert = await screen.findByRole('alert');
   expect(alert).toHaveTextContent('This report needs changing before it can run.');
-  expect(screen.queryByRole('link', { name: 'Edit report' })).toBeNull();
+  expect(screen.queryByRole('link', { name: 'Edit this report' })).toBeNull();
   expect(screen.getByRole('link', { name: 'Print' })).toBeInTheDocument();
 });
 
