@@ -37,12 +37,12 @@ test('choice list needs at least one option before Save enables', async () => {
   expect(save).toBeEnabled();
 });
 
-test('the kinds are the seven named ones and Required is hidden for a checkbox', async () => {
+test('the kinds are the eight named ones and Required is hidden for a checkbox', async () => {
   mockApi({ 'GET /api/me': { body: owner } });
   open();
   const user = userEvent.setup();
   const kind = screen.getByLabelText('Kind');
-  expect(Array.from((kind as HTMLSelectElement).options).map((o) => o.text)).toEqual(['Text', 'Number', 'Date', 'Checkbox', 'Choice list', 'Person', 'Attachment']);
+  expect(Array.from((kind as HTMLSelectElement).options).map((o) => o.text)).toEqual(['Text', 'Number', 'Date', 'Checkbox', 'Choice list', 'Person', 'Attachment', 'Automatic number']);
   expect(screen.getByLabelText('Required')).toBeInTheDocument();
   await user.selectOptions(kind, 'Checkbox');
   expect(screen.queryByLabelText('Required')).not.toBeInTheDocument();
@@ -206,9 +206,9 @@ test('changing an earlier select clears the later ones and Save waits for them a
 test('the new kinds are not offered while the tables load or when they fail to load', async () => {
   mockApi({ 'GET /api/me': { body: owner }, 'GET /api/apps/app1/tables': { status: 500, body: { error: { code: 'internal', message: 'Boom' } } } });
   renderApp(<AddFieldDialog tableId="t1" appId="app1" onClose={() => undefined} />);
-  expect(options('Kind')).toEqual(['Text', 'Number', 'Date', 'Checkbox', 'Choice list', 'Person', 'Attachment']);
+  expect(options('Kind')).toEqual(['Text', 'Number', 'Date', 'Checkbox', 'Choice list', 'Person', 'Attachment', 'Automatic number']);
   await screen.findByText("Other tables couldn't be loaded, so links, lookups, rollups and formulas aren't offered.");
-  expect(options('Kind')).toEqual(['Text', 'Number', 'Date', 'Checkbox', 'Choice list', 'Person', 'Attachment']);
+  expect(options('Kind')).toEqual(['Text', 'Number', 'Date', 'Checkbox', 'Choice list', 'Person', 'Attachment', 'Automatic number']);
 });
 
 test('a refused link shows the server message and keeps the dialog open', async () => {
@@ -268,7 +268,7 @@ test('Formula: Save waits for a formula with no problems, and sends the text', a
   const user = userEvent.setup();
   await user.type(screen.getByLabelText('Field name'), 'Total cost');
   await screen.findByRole('option', { name: 'Formula' });
-  expect(options('Kind')).toEqual(['Text', 'Number', 'Date', 'Checkbox', 'Choice list', 'Person', 'Attachment', 'Link to another table', 'Lookup', 'Formula']);
+  expect(options('Kind')).toEqual(['Text', 'Number', 'Date', 'Checkbox', 'Choice list', 'Person', 'Attachment', 'Automatic number', 'Link to another table', 'Lookup', 'Formula']);
   await user.selectOptions(screen.getByLabelText('Kind'), 'Formula');
   const save = screen.getByRole('button', { name: 'Save' });
   expect(save).toBeDisabled();

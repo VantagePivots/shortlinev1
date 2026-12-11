@@ -4,6 +4,7 @@ import type { FieldConfig, FieldDef, FieldType, RollupFn, TableDef } from '@tabu
 import { lookupTargetProblem, rollupTargetProblem } from '@tabulary/shared/formula';
 import { api, ApiFailure, formErrors } from '../api/client';
 import { FormAlert, TextField } from '../ui';
+import { AutoNumberSettings, checkDraft, startingDraft } from './AutoNumberSettings';
 import { ChoicesField, linesOf } from './ChoicesField';
 import { Modal } from './Dialogs';
 import { checkFormulaIn, FormulaEditor } from './FormulaEditor';
@@ -20,6 +21,7 @@ const KINDS: { type: FieldType; label: string }[] = [
   { type: 'choice', label: 'Choice list' },
   { type: 'user', label: 'Person' },
   { type: 'attachment', label: 'Attachment' },
+  { type: 'autonumber', label: 'Automatic number' },
 ];
 
 const LINK_KINDS: { type: FieldType; label: string }[] = [{ type: 'link', label: 'Link to another table' }];
@@ -63,6 +65,11 @@ function PickField({ label, value, onChange, choices }: {
   );
 }
 
+/** The server's messages under the boxes of an Automatic number. */
+const serverNumbering = (errors: Record<string, string>) => ({
+  ...(errors.prefix ? { prefix: errors.prefix } : {}), ...(errors.digits ? { digits: errors.digits } : {}), ...(errors.next ? { next: errors.next } : {}),
+});
+
 interface Props {
   tableId: string;
   appId: string;
@@ -81,6 +88,7 @@ export function AddFieldDialog({ tableId, appId, onClose, onAdded }: Props) {
   // The picks of a link, lookup or rollup, in the order the selects appear; changing one clears the rest.
   const [picks, setPicks] = useState<string[]>([]);
   const [expression, setExpression] = useState('');
+  const [numbering, setNumbering] = useState(startingDraft);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [general, setGeneral] = useState<string | null>(null);
 
@@ -121,7 +129,9 @@ export function AddFieldDialog({ tableId, appId, onClose, onAdded }: Props) {
     if (fn === 'count') config = { kind: 'rollup', childTableId: p0, linkFieldId: p1, fn, targetFieldId: null };
     else if (p3) config = { kind: 'rollup', childTableId: p0, linkFieldId: p1, fn, targetFieldId: p3 };
   }
-  const needsConfig = type === 'link' || type === 'lookup' || type === 'rollup';
+  const numberingCheck = checkDraft(numbering);
+  if (type === 'autonumber' && numberingCheck.ok) config = { kind: 'autonumber', ...numberingCheck.settings };
+  const needsConfig = type === 'link' || type === 'lookup' || type === 'rollup' || type === 'autonumber';
   const formulaOk = thisTable !== undefined && tables !== undefined && checkFormulaIn(expression, thisTable, tables, null).ok;
   const ready = name.trim() !== '' && (type !== 'choice' || options.length > 0) && (!needsConfig || config !== undefined)
     && (type !== 'formula' || formulaOk);
@@ -147,7 +157,7 @@ export function AddFieldDialog({ tableId, appId, onClose, onAdded }: Props) {
       onClose();
     },
     onError: (err) => {
-      const { fields, general: rest } = formErrors(err, ['name', 'options', 'expression']);
+      const { fields, general: rest } = formErrors(err, ['name', 'options', 'expression', 'prefix', 'digits', 'next']);
       // A taken name comes back as a conflict with no field key; it belongs under the name box.
       if (!fields.name && err instanceof ApiFailure && err.code === 'conflict') {
         setErrors({ ...fields, name: err.message });
@@ -203,6 +213,10 @@ export function AddFieldDialog({ tableId, appId, onClose, onAdded }: Props) {
           </>
         ) : null}
         {type === 'choice' ? <ChoicesField value={choices} onChange={setChoices} error={errors.options} /> : null}
+        {type === 'autonumber' ? (
+          <AutoNumberSettings value={numbering} serverErrors={serverNumbering(errors)}
+            onChange={(next) => { setNumbering(next); setErrors(({ prefix: _p, digits: _d, next: _n, ...rest }) => rest); }} />
+        ) : null}
         {type === 'formula' && thisTable && tables ? (
           <FormulaEditor table={thisTable} tables={tables} fieldId={null} value={expression} serverError={errors.expression}
             onChange={(next) => { setExpression(next); setErrors(({ expression: _gone, ...rest }) => rest); }} />
