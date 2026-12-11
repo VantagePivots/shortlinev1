@@ -78,6 +78,21 @@ export function registerRecordRoutes(app: FastifyInstance, deps: { pool: Pool; o
     return store.update(ctx, table, req.params.id, versionOf(req.body), values);
   });
 
+  // Many records at once, named by their ids in the body (at most 500): one transaction, all or none.
+  app.post<{ Params: { tableId: string } }>('/api/tables/:tableId/records/delete', guard, async (req) => {
+    const { ctx, table } = await resolveTableContext(pool, req.me, req.params.tableId);
+    if (isSeeingAs(ctx)) throw seeingAsRefusal();
+    return store.deleteMany(ctx, table, isObject(req.body) ? req.body.ids : undefined);
+  });
+
+  // One field given one value on all of the records.
+  app.post<{ Params: { tableId: string } }>('/api/tables/:tableId/records/change', guard, async (req) => {
+    const { ctx, table } = await resolveTableContext(pool, req.me, req.params.tableId);
+    if (isSeeingAs(ctx)) throw seeingAsRefusal();
+    const body = isObject(req.body) ? req.body : {};
+    return store.changeMany(ctx, table, body.ids, body.fieldId, body.value);
+  });
+
   app.delete<{ Params: { tableId: string; id: string } }>('/api/tables/:tableId/records/:id', guard, async (req, reply) => {
     const { ctx, table } = await resolveTableContext(pool, req.me, req.params.tableId);
     await store.delete(ctx, table, req.params.id);

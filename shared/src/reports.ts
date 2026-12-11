@@ -171,9 +171,9 @@ function checkChart(
 
 const hasRepeat = (totals: readonly ReportTotal[]): boolean => new Set(totals.map((t) => `${t.fieldId}\0${t.fn}`)).size !== totals.length;
 
-function checkColumns(raw: unknown, scope: Scope, problems: Record<string, string>): string[] | null {
+function checkColumns(raw: unknown, scope: Scope, problems: Record<string, string>, maxColumns: number): string[] | null {
   if (!Array.isArray(raw) || raw.length === 0) { problems.columns = REPORT_MESSAGES.columns; return null; }
-  if (raw.length > REPORT_LIMITS.maxColumns) { problems.columns = REPORT_MESSAGES.columnsTooMany; return null; }
+  if (raw.length > maxColumns) { problems.columns = REPORT_MESSAGES.columnsTooMany; return null; }
   if (raw.some((id) => typeof id !== 'string')) { problems.columns = REPORT_MESSAGES.columns; return null; }
   if (raw.some((id) => !scope.fields.some((f) => f.id === id))) { problems.columns = REPORT_MESSAGES.columnGone; return null; }
   if (new Set(raw).size !== raw.length) { problems.columns = REPORT_MESSAGES.columnOnce; return null; }
@@ -183,9 +183,10 @@ function checkColumns(raw: unknown, scope: Scope, problems: Record<string, strin
 /**
  * The one check of a report body (everything but its name). On success the body as it is stored: defaults filled, only the
  * keys a report has, the filter as `cleanFilter` keeps it. Every problem that can be judged is given, by place.
+ * `maxColumns`: how many fields a list may show; only a table's own records (every field it has) are given more.
  */
 export function checkReport(
-  raw: unknown, table: TableDef, tables: ReadonlyMap<string, TableDef>, mode: CheckMode,
+  raw: unknown, table: TableDef, tables: ReadonlyMap<string, TableDef>, mode: CheckMode, maxColumns: number = REPORT_LIMITS.maxColumns,
 ): { ok: true; report: ReportBody } | { ok: false; problems: Record<string, string> } {
   if (!isObject(raw)) return { ok: false, problems: { kind: REPORT_MESSAGES.kind } };
   const scope: Scope = { fields: table.fields, tables };
@@ -199,7 +200,7 @@ export function checkReport(
 
   let body: ListParts | SummaryParts | null = null;
   if (kind === 'list') {
-    const columns = checkColumns(own(raw, 'columns'), scope, problems);
+    const columns = checkColumns(own(raw, 'columns'), scope, problems, maxColumns);
     const sort = checkList(own(raw, 'sort'), 'sort', REPORT_LIMITS.maxSortLevels, REPORT_MESSAGES.sortTooMany, (s) => sortLevel(s, scope), problems);
     let groupBy: ReportGroup | null = null;
     let groupFits = true;

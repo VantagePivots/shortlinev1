@@ -8,6 +8,7 @@ import { automationContext, meOf } from '../access/context.js';
 import { AUTOMATION_MESSAGES } from '@tabulary/shared/automations';
 import { isDay } from '@tabulary/shared/dates';
 import { FILTER_MESSAGES, cleanFilter, filterProblems, fieldValueKind, isRecordId } from '@tabulary/shared/filter';
+import { BULK_LIMIT, BULK_MESSAGES, changesInBulk, linkedFromManyText, stoppedAt } from '@tabulary/shared/bulk';
 import { IMPORT_LIMITS } from '@tabulary/shared/import';
 import { REPORT_FILTER_MESSAGES } from '@tabulary/shared/report-filters';
 import { GIVEN_VALUE_BROKEN, RECORD_CHANGED, RECORD_CHANGED_BY_AUTOMATION, UNKNOWN_FIELD, todayIn } from '@tabulary/shared/forms';
@@ -27,6 +28,7 @@ import { columnName, fieldIdFromConstraint, qualified, quoteIdent } from '../ten
 import { FORMULA_BUDGET, type FormulaBudget } from './formulaSql.js';
 import { SPACE, filterSql, type FilterEnv, type ValueRefs } from './filterSql.js';
 import { giveNumbers } from './autoNumber.js';
+import { bulkIds } from './bulkIds.js';
 import { Params } from './params.js';
 import { trimNumber, type ExportRecord } from '../export/rows.js';
 import { ValueLevel, foldText, groupSql, totalSql, type GroupSql } from './reportSql.js';
@@ -151,7 +153,8 @@ interface Before { snap: string; met: ReadonlyMap<string, boolean> }
 interface Watching {
   /** What judging read before the transaction, for the read-back to use rather than read again. */
   reads: SaveReads | null;
-  before(c: PoolClient, held?: string): Promise<Before | undefined>;
+  /** `recordId`: the record held, for a watch made for many records of one change (the first is the change's own). */
+  before(c: PoolClient, held?: string, recordId?: string): Promise<Before | undefined>;
   after(c: PoolClient, recordId: string, before: Before | null): Promise<void>;
   committed(): void;
 }
@@ -228,6 +231,12 @@ interface ReportStart {
 }
 
 const NO_EXTRA: Filter = { match: 'all', conditions: [] };
+
+/**
+ * The records a list is narrowed to: only these of the records it keeps. `inOrder`: they come in the order of `ids`, not
+ * the report's. `wide`: shown past the report's column limit, as the table's own fields are (a table is not a report).
+ */
+export interface ChosenRecords { ids: readonly string[]; inOrder?: boolean; wide?: boolean }
 
 /** The report's own filter and the page's, both of which must hold, as one SQL condition; null when neither has a condition. */
 function reportCondition(start: ReportStart, own: Filter, refs: ValueRefs, p: Params, env: FilterEnv): string | null {
@@ -819,8 +828,8 @@ export class RecordStore {
     let queued = 0;
     return {
       reads: judging.reads,
-      before: async (c, held) => {
-        if (!change) throw new Error('only an update is held before it is written');
+      before: async (c, held, recordId = change?.id) => {
+        if (!change || recordId === undefined) throw new Error('only an update is held before it is written');
         let snap = held;
         if (snap === undefined) {
           if (!hold) throw new Error('a change with no version holds its record itself');
@@ -828,7 +837,7 @@ export class RecordStore {
           if (!row) return undefined;
           snap = row.snap;
         }
-        const met = autos.some((a) => a.kind === 'reaches') ? await judging.verdicts(c, change.id) : new Map<string, boolean>();
+        const met = autos.some((a) => a.kind === 'reaches') ? await judging.verdicts(c, recordId) : new Map<string, boolean>();
         return { snap, met };
       },
       after: async (c, recordId, before) => {
@@ -1714,6 +1723,169 @@ export class RecordStore {
   }
 
   /**
+   * Whether every one of `ids` (sorted record ids) is a record the caller's `view` decision and record filter let them see:
+   * one that is not, or that names nothing, makes the request `not_found`, whichever it is, so what exists is not told.
+   */
+  async requireInSight(ctx: AccessContext, table: TableDef, ids: readonly string[]): Promise<void> {
+    const view = await this.decide(ctx, table, 'view');
+    const p = new Params();
+    const where = [`r.id = any(${p.add(ids)}::bigint[])`];
+    if (view.recordFilter) where.push(p.fragment(view.recordFilter));
+    const { rows } = await this.guarded(() => this.pool.query<{ n: string }>(
+      `select count(*)::text as n from ${qualified(ctx.accountId, table.id)} as r where ${where.join(' and ')}`, this.bound(p)));
+    if (Number(rows[0]!.n) !== ids.length) throw notFound();
+  }
+
+  /**
+   * Deletes the records with these ids (1 to `BULK_LIMIT`, each once) in one transaction, under the same `delete` decision,
+   * record filter, files rule and count as deleting one record; all of them or none. An id that names no record, or one
+   * the caller may not see, is `not_found` before anything is touched. The records are locked in id order. When other
+   * records link to some of them, nothing is deleted and the answer says how many of the ticked ones are in the way, and
+   * who links to them as the caller may see.
+   */
+  async deleteMany(ctx: AccessContext, table: TableDef, raw: unknown): Promise<{ deleted: number }> {
+    const decision = await this.decide(ctx, table, 'delete');
+    const ids = bulkIds(raw);
+    await this.requireInSight(ctx, table, ids);
+    const target = qualified(ctx.accountId, table.id);
+    const files = table.fields.some((f) => f.type === 'attachment');
+    try {
+      const deleted = await withTransaction(this.pool, async (c) => {
+        const h = new Params();
+        const held = [`r.id = any(${h.add(ids)}::bigint[])`];
+        if (decision.recordFilter) held.push(h.fragment(decision.recordFilter));
+        const locked = await c.query(`select r.id from ${target} as r where ${held.join(' and ')} order by r.id for update`, this.bound(h));
+        if (locked.rowCount !== ids.length) throw notFound();
+        const n = (await c.query(`delete from ${target} where id = any($1::bigint[])`, [ids])).rowCount ?? 0;
+        if (files) for (const id of ids) await deleteRecordFiles(c, ctx.accountId, table.id, id);
+        await release(c, ctx.accountId, n);
+        return n;
+      });
+      return { deleted };
+    } catch (err) {
+      const fieldId = isForeignKeyViolation(err) ? fieldIdFromConstraint((err as { constraint?: unknown }).constraint) : null;
+      if (fieldId !== null) throw await this.linkedFromMany(ctx, fieldId, ids);
+      throw storeError(err, this.log);
+    }
+  }
+
+  /** `linkedFrom` for many records: how many of `ids` are in the way, and who links to them as the caller may see. */
+  private async linkedFromMany(ctx: AccessContext, fieldId: string, ids: readonly string[]): Promise<AppError> {
+    return this.guarded(() => withTransaction(this.pool, async (c) => {
+      const child = (await c.query<{ id: string; name: string }>(
+        `select id, name from core.tables
+         where id = (select table_id from core.fields where id = $1 and type = 'link') and app_id = $2 for key share`,
+        [fieldId, ctx.appId],
+      )).rows[0];
+      if (!child) return appChanging();
+      const link = await c.query('select 1 from core.fields where id = $1 and table_id = $2 for key share', [fieldId, child.id]);
+      if (!link.rowCount) return appChanging();
+      const view = await this.authorize(ctx, 'view', child.id);
+      const sees = view.allowed && !view.hiddenFieldIds.has(fieldId);
+      const p = new Params();
+      const column = quoteIdent(columnName(fieldId));
+      const linking = `${column} = any(${p.add(ids)}::bigint[])`;
+      const seenSql = !sees ? '0' : view.recordFilter ? `count(*) filter (where ${p.fragment(view.recordFilter)})` : 'count(*)';
+      const { rows } = await c.query<{ n: string; blocked: string; seen: string }>(
+        `select count(*)::text as n, count(distinct ${column})::text as blocked, (${seenSql})::text as seen
+         from ${qualified(ctx.accountId, child.id)} where ${linking}`,
+        this.bound(p),
+      );
+      const n = Number(rows[0]!.n);
+      if (n === 0) return appChanging();
+      const seen = Number(rows[0]!.seen);
+      return new AppError('conflict', linkedFromManyText(Number(rows[0]!.blocked), seen, seen > 0 ? child.name : null, n - seen));
+    }));
+  }
+
+  /**
+   * Gives one field the same value on the records with these ids (1 to `BULK_LIMIT`, each once), in one transaction: all
+   * of them or none. The field, the value and the rights are judged exactly as editing one record judges them
+   * (`validateRecordInput`, `checkedInput`, the `change` decision's read-only and hidden fields and record filter), plus
+   * what one record never has to say: a calculated field or files is refused. A value one record cannot take stops all,
+   * naming that record (the first, in id order) and why. An id that names no record, or one the caller may not see, is
+   * `not_found` before anything is written. The records are locked in id order, and each record's automations are
+   * judged as a change of it alone would judge them: the `before` of every record is taken, then one statement writes
+   * the field and every record's version, and each record's runs are queued in the transaction (`watchFor`).
+   * The records are read back under the caller's own `view` decision; one the change would take out of their sight stops all.
+   */
+  async changeMany(ctx: AccessContext, table: TableDef, rawIds: unknown, fieldId: unknown, value: unknown): Promise<{ changed: number }> {
+    const decision = await this.decide(ctx, table, 'change');
+    const view = await this.decide(ctx, table, 'view');
+    const ids = bulkIds(rawIds);
+    if (typeof fieldId !== 'string') throw new AppError('invalid', BULK_MESSAGES.noField);
+    if (value === undefined) throw new AppError('invalid', BULK_MESSAGES.noValue);
+    const fields = this.visibleFields(table, decision);
+    const field = fields.find((f) => f.id === fieldId);
+    // What no record could take: said under the field without naming a record.
+    const refuse = (message: string): AppError => new AppError('invalid', message, { [fieldId]: message });
+    if (!field) throw refuse(UNKNOWN_FIELD);
+    if (field.type === 'attachment') throw refuse(BULK_MESSAGES.files);
+    if (!changesInBulk(field)) throw refuse(field.type === 'autonumber' ? READ_ONLY : 'This field is calculated');
+    if (decision.readOnlyFieldIds.has(fieldId)) throw refuse(READ_ONLY);
+
+    // Every record must be one the caller sees; their names are what a refusal names.
+    const seen = await this.getMany(ctx, table, ids, { files: false });
+    if (seen.length !== ids.length) throw notFound();
+    const labelOf = (id: string): string => seen.find((r) => r.id === id)?.label || `Record ${id}`;
+    const input = { [fieldId]: value };
+    let checked: Extract<Validated, { ok: true }>;
+    try {
+      checked = await this.checkedInput(ctx, table, decision, input, validateRecordInput(fields, input, 'update', decision.readOnlyFieldIds));
+    } catch (err) {
+      const why = err instanceof AppError ? err.fields?.[fieldId] : undefined;
+      if (why !== undefined) throw new AppError('invalid', stoppedAt(labelOf(ids[0]!), why), { [fieldId]: why });
+      throw err;
+    }
+
+    const target = qualified(ctx.accountId, table.id);
+    const entries = Object.entries(checked.values);
+    const watching = await this.watchFor(ctx, table, { id: ids[0]!, version: null, filter: decision.recordFilter, sent: new Set([fieldId]), files: [] });
+    try {
+      await withTransaction(this.pool, async (c) => {
+        // Every record's row is held, in id order, as it is before anything is written.
+        const h = new Params();
+        const held = [`r.id = any(${h.add(ids)}::bigint[])`];
+        if (decision.recordFilter) held.push(h.fragment(decision.recordFilter));
+        const rows = (await c.query<{ id: string; snap: string }>(
+          `select r.id::text as id, ${watching ? 'to_jsonb(r)::text' : "''"} as snap from ${target} as r where ${held.join(' and ')} order by r.id for no key update`,
+          this.bound(h))).rows;
+        if (rows.length !== ids.length) throw notFound();
+        const before = new Map<string, Before>();
+        if (watching) {
+          for (const row of rows) {
+            const found = await watching.before(c, row.snap, row.id);
+            if (found) before.set(row.id, found);
+          }
+        }
+        const p = new Params();
+        const sets = entries.map(([id, v]) => `${quoteIdent(columnName(id))} = ${p.add(v)}`);
+        sets.push('version = version + 1', 'updated_at = now()', `updated_by = ${p.add(ctx.userId)}`);
+        const written = await c.query(
+          `update ${target} as r set ${sets.join(', ')} where r.id = any(${p.add(ids)}::bigint[]) returning r.id::text as id`, this.bound(p));
+        if (written.rowCount !== ids.length) throw notFound();
+        if (watching) for (const id of ids) await watching.after(c, id, before.get(id) ?? null);
+        // Read back as the caller sees: a change that takes a record out of their sight stops all of them.
+        const r = new Params();
+        const back = [`r.id = any(${r.add(ids)}::bigint[])`];
+        if (view.recordFilter) back.push(r.fragment(view.recordFilter));
+        const still = new Set((await c.query<{ id: string }>(
+          `select r.id::text as id from ${target} as r where ${back.join(' and ')}`, this.bound(r))).rows.map((row) => row.id));
+        const out = ids.find((id) => !still.has(id));
+        if (out !== undefined) throw new AppError('invalid', stoppedAt(labelOf(out), ROLE_MESSAGES.outOfSight), { [fieldId]: ROLE_MESSAGES.outOfSight });
+      });
+    } catch (err) {
+      const linkField = isForeignKeyViolation(err) ? fieldIdFromConstraint((err as { constraint?: unknown }).constraint) : null;
+      if (linkField !== null && field.type === 'link' && linkField === fieldId) {
+        throw new AppError('invalid', 'Some fields need attention', { [fieldId]: LINK_GONE });
+      }
+      throw storeError(err, this.log);
+    }
+    watching?.committed();
+    return { changed: ids.length };
+  }
+
+  /**
    * The file, when this person may read it: the `view` decision for the table; the file must be one of this account's
    * table, in a field the decision does not hide, and either pending and uploaded by this person, or attached to a
    * record that exists and passes the decision's record filter. Anything else is `not_found`, alike whatever the reason.
@@ -1755,11 +1927,11 @@ export class RecordStore {
    * needs a field this reader's plan cannot read (hidden from them, or a formula past the budget or damaged), answers
    * `invalid` with each problem under its place; it never runs as something else.
    */
-  private async reportStart(ctx: AccessContext, table: TableDef, body: unknown, extra: Filter = NO_EXTRA): Promise<ReportStart> {
+  private async reportStart(ctx: AccessContext, table: TableDef, body: unknown, extra: Filter = NO_EXTRA, wide = false): Promise<ReportStart> {
     const decision = await this.decide(ctx, table, 'view');
     const related = await this.related(ctx, table);
     const tables = tablesOf(related);
-    const checked = checkReport(body, table, tables, 'run');
+    const checked = checkReport(body, table, tables, 'run', wide ? table.fields.length : undefined);
     if (!checked.ok) throw new AppError('invalid', REPORT_MESSAGES.needsFixing, checked.problems);
     const report = checked.report;
     const timeZone = await accountTimeZone(this.pool, ctx.accountId);
@@ -1839,7 +2011,7 @@ export class RecordStore {
    * spelling is named once, behind a fence of its own, and folded by its alias into the key, so records of one group
    * written in several spellings are one group, in the order of the sorts and then record id whatever their spelling.
    */
-  private listChoice(ctx: AccessContext, table: TableDef, start: ReportStart, report: { filter: Filter } & ListParts): ListChoice {
+  private listChoice(ctx: AccessContext, table: TableDef, start: ReportStart, report: { filter: Filter } & ListParts, chosen?: ChosenRecords): ListChoice {
     const { choose, chooseParams: p, decision } = start;
     const level = new ValueLevel('q');
     const refs = new Map<string, string>();
@@ -1853,6 +2025,8 @@ export class RecordStore {
     const kind = gField ? fieldValueKind(gField, { fields: table.fields, tables: start.tables })! : null;
     const grouping = g && gField && kind ? groupSql(g, gField, kind, choose, level, p) : null;
     const order = report.sort.map((s) => `${level.add(choose.sort(s.fieldId)!.sql)} ${s.dir} nulls last`);
+    const only = chosen ? p.add(chosen.ids) : null;
+    if (chosen?.inOrder) order.unshift(`array_position(${only}::bigint[], ${level.recordId})`);
     if (g && grouping) order.unshift(`q._go ${g.dir} nulls last`, `q._g ${g.dir} nulls last`);
     order.push('q._rid asc');
     const totalRefs = report.totals.map((t) => level.add(choose.value(t.fieldId)!.sql));
@@ -1873,7 +2047,9 @@ export class RecordStore {
     const cond = reportCondition(start, report.filter, refs, p, {
       accountId: ctx.accountId, table, tables: start.tables, today: start.today, recordId: level.recordId, me: meOf(ctx),
     });
-    return { g, kind, grouping, order, totalRefs, kept: `from (${from}) as q${cond ? ` where ${cond}` : ''}` };
+    // Chosen records: only these of the records the report keeps.
+    const keeping = [cond, only ? `${level.recordId} = any(${only}::bigint[])` : null].filter((c): c is string => c !== null);
+    return { g, kind, grouping, order, totalRefs, kept: `from (${from}) as q${keeping.length > 0 ? ` where ${keeping.join(' and ')}` : ''}` };
   }
 
   /**
@@ -1893,18 +2069,18 @@ export class RecordStore {
    */
   async reportPage(
     ctx: AccessContext, table: TableDef, body: { filter: Filter } & ListParts, page: number, size: number = REPORT_LIMITS.pageSize,
-    extra?: Filter,
+    extra?: Filter, only?: ChosenRecords,
   ): Promise<ListResult> {
     if (typeof page !== 'number' || !Number.isSafeInteger(page) || page < 1) throw new AppError('invalid', REPORT_MESSAGES.page);
     if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 1 || size > REPORT_LIMITS.pageSize) {
       throw new AppError('invalid', REPORT_MESSAGES.size);
     }
     return this.reading(ctx, () => this.reportGuarded(async () => {
-      const start = await this.reportStart(ctx, table, body, extra);
+      const start = await this.reportStart(ctx, table, body, extra, only?.wide);
       const { report, chooseParams: p } = start;
       if (report.kind !== 'list') throw new AppError('invalid', REPORT_MESSAGES.needsFixing, { kind: REPORT_MESSAGES.kind });
 
-      const { g, kind, grouping, order, totalRefs, kept } = this.listChoice(ctx, table, start, report);
+      const { g, kind, grouping, order, totalRefs, kept } = this.listChoice(ctx, table, start, report, only);
       const items = [
         'q._rid::text as _rid', 'count(*) over ()::text as _count',
         ...report.totals.map((t, n) => `${totalSql(t, totalRefs[n]!, 'over ()')} as _t${n}`),
@@ -2009,15 +2185,15 @@ export class RecordStore {
    */
   async reportRecords<T>(
     ctx: AccessContext, table: TableDef, body: { filter: Filter } & ListParts, use: (records: ReportRecords) => Promise<T>,
-    opts: { signal?: AbortSignal; extra?: Filter } = {},
+    opts: { signal?: AbortSignal; extra?: Filter; chosen?: ChosenRecords } = {},
   ): Promise<T> {
     const { signal } = opts;
     return this.reading(ctx, () => this.reportGuarded(async () => {
-      const start = await this.reportStart(ctx, table, body, opts.extra);
+      const start = await this.reportStart(ctx, table, body, opts.extra, opts.chosen?.wide);
       const { report, chooseParams: p } = start;
       if (report.kind !== 'list') throw new AppError('invalid', REPORT_MESSAGES.needsFixing, { kind: REPORT_MESSAGES.kind });
 
-      const { order, kept } = this.listChoice(ctx, table, start, report);
+      const { order, kept } = this.listChoice(ctx, table, start, report, opts.chosen);
       const most = REPORT_LIMITS.maxExportRecords;
       // One more than a file holds, to tell whether there are more.
       const limit = p.add(most + 1);

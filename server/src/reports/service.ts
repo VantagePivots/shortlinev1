@@ -9,7 +9,7 @@
 // write waits for a second connection while holding the first. Database errors a person can meet are answered plainly
 // (`busy`, `not_found`, or a field message) and logged as the reports'.
 import { randomUUID } from 'node:crypto';
-import type { AppReportSummary, Condition, Filter, ReportBody, ReportDef, ReportKind, ReportResult, ReportSummary, TableDef } from '@tabulary/shared';
+import type { AppReportSummary, Condition, Filter, ListResult, ReportBody, ReportDef, ReportKind, ReportResult, ReportSummary, TableDef } from '@tabulary/shared';
 import { FILTER_MESSAGES, filterLinks, filterPeople } from '@tabulary/shared/filter';
 import { REPORT_FILTER_MESSAGES, checkReportFilters, pickKindOf, reportFiltersWords, type ReportFilters } from '@tabulary/shared/report-filters';
 import { REPORT_LIMITS, REPORT_MESSAGES, checkReport, reportFieldUses, reportNameTaken } from '@tabulary/shared/reports';
@@ -22,7 +22,7 @@ import { AppError } from '../errors.js';
 import { plainly, recordNames, type Names, type PlainWords } from '../forms/service.js';
 import { checkName, isUniqueViolation, isUuid, notFound } from '../lib/common.js';
 import { relatedTableIds } from '../records/readPlan.js';
-import type { RecordStore, StoreLog } from '../records/store.js';
+import type { ChosenRecords, RecordStore, StoreLog } from '../records/store.js';
 import { getTable, getTables, type Queryable } from '../schema/load.js';
 import { designTransaction, lockTables, requireDesign } from '../schema/service.js';
 
@@ -311,9 +311,10 @@ export async function pageFilters(pool: Pool, store: RecordStore, ctx: AccessCon
 /** Runs a body through the record store, which checks it again against the table as it is now; the page's filters add to its own. */
 async function runBody(
   store: RecordStore, ctx: AccessContext, table: TableDef, body: ReportBody, page: number, size?: number, filters?: PageFilters,
+  only?: ChosenRecords,
 ): Promise<ReportResult> {
   const extra = filters?.extra;
-  const result = body.kind === 'summary' ? await store.summarise(ctx, table, body, extra) : await store.reportPage(ctx, table, body, page, size, extra);
+  const result = body.kind === 'summary' ? await store.summarise(ctx, table, body, extra) : await store.reportPage(ctx, table, body, page, size, extra, only);
   return filters && filters.words !== '' ? { ...result, filtered: filters.words } : result;
 }
 
@@ -517,11 +518,39 @@ export async function reorderReports(pool: Pool, ctx: AccessContext, tableId: st
  */
 export async function runReport(
   pool: Pool, store: RecordStore, ctx: AccessContext, reportId: string, page: number, size?: number, filters: ReportFilters = { date: null, picks: [] },
+  chosen?: readonly string[],
 ): Promise<ReportResult> {
   return plainlyReports(store.log, 'read', async () => {
     const { body, table } = await storedReport(pool, ctx, reportId);
-    return runBody(store, ctx, table, body, page, size, await pageFilters(pool, store, ctx, table, filters));
+    // A run of chosen records only: a list's (a summary has no records to choose), and each must be one the caller sees.
+    if (chosen !== undefined) {
+      if (body.kind !== 'list') throw new AppError('invalid', REPORT_MESSAGES.kind);
+      await store.requireInSight(ctx, table, chosen);
+    }
+    return runBody(store, ctx, table, body, page, size, await pageFilters(pool, store, ctx, table, filters), chosen && { ids: chosen });
   });
+}
+
+/**
+ * A table's own records as a list, one page of the records with these ids (each one the caller sees), the fields as given
+ * (every readable field, in the table's order, when not), in the order of `ids`: what a table's print is read from. Page
+ * and size are a report's. Judged and read as a report's run is; it needs the right to export, as a file does.
+ */
+export async function chosenRecords(
+  store: RecordStore, ctx: AccessContext, table: TableDef, ids: readonly string[], columns: unknown, page: number, size?: number,
+): Promise<ListResult> {
+  return plainlyReports(store.log, 'read', async () => {
+    await store.decide(ctx, table, 'export');
+    await store.requireInSight(ctx, table, ids);
+    const result = await store.reportPage(ctx, table, tableList(table, columns), page, size, undefined, { ids, inOrder: true, wide: true });
+    return result;
+  });
+}
+
+/** A table's records as a list report that is not saved: the given fields (all of them, in the table's order, when none is given), no filter, no sort. */
+export function tableList(table: TableDef, columns: unknown): ReportBody & { kind: 'list' } {
+  const shown = columns === undefined ? [...table.fields].sort((a, b) => a.position - b.position).map((f) => f.id) : columns;
+  return { filter: { match: 'all', conditions: [] }, kind: 'list', columns: shown as string[], sort: [], groupBy: null, totals: [] };
 }
 
 /**

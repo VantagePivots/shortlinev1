@@ -19,9 +19,9 @@ import { AppError } from '../errors.js';
 import { writeCsv } from '../export/csv.js';
 import { listLines, summaryLines, type ExportCell } from '../export/rows.js';
 import { writeXlsx } from '../export/xlsx.js';
-import type { RecordStore, StoreLog } from '../records/store.js';
+import type { ChosenRecords, RecordStore, StoreLog } from '../records/store.js';
 import type { ReportFilters } from '@tabulary/shared/report-filters';
-import { pageFilters, plainlyReports, scopeOf, storedReport } from './service.js';
+import { pageFilters, plainlyReports, scopeOf, storedReport, tableList } from './service.js';
 
 /** A report's file, made whole: where it is, the name it is sent under, its size and type, and how to remove it. */
 export interface ExportFile { path: string; name: string; size: number; contentType: string; remove(): Promise<void> }
@@ -154,7 +154,8 @@ export type Exportable = Awaited<ReturnType<typeof exportable>>;
 /**
  * Makes a saved report's file. The report is found and judged as `exportable` says (or is `opts.found`, which the
  * caller has just had from `exportable` for this context and id), and the day in its name is today
- * in the account's time zone; `opts.filters` are the page's own filters, which narrow the file as they narrow the page. A list is written as its records are read, inside the record store's one read of them
+ * in the account's time zone; `opts.filters` are the page's own filters, which narrow the file as they narrow the page.
+ * `opts.chosen`: only these records (each one the caller sees) of a list, as the page's own ticked rows. A list is written as its records are read, inside the record store's one read of them
  * (`reportRecords`); a summary is run (`summarise`) and refused when it was cut short, then written from its groups
  * with each grouping's kind worked out as the store works it out. The file is `report.<format>` in a folder of its own made in `opts.dir`.
  *
@@ -164,47 +165,77 @@ export type Exportable = Awaited<ReturnType<typeof exportable>>;
  */
 export async function exportReport(
   pool: Pool, store: RecordStore, ctx: AccessContext, reportId: string, format: ExportFormat,
-  opts: { dir: string; now?: () => Date; signal?: AbortSignal; found?: Exportable; filters?: ReportFilters },
+  opts: { dir: string; now?: () => Date; signal?: AbortSignal; found?: Exportable; filters?: ReportFilters; chosen?: readonly string[] },
+): Promise<ExportFile> {
+  return plainlyReports(store.log, 'read', async () => {
+    const found = opts.found ?? await exportable(pool, store, ctx, reportId);
+    if (opts.chosen !== undefined) {
+      if (found.body.kind !== 'list') throw new AppError('invalid', REPORT_MESSAGES.kind);
+      await store.requireInSight(ctx, found.table, opts.chosen);
+    }
+    return makeFile(pool, store, ctx, found, format, { ...opts, chosen: opts.chosen && { ids: opts.chosen } });
+  });
+}
+
+/**
+ * The chosen records of a table as a file, with the fields as given (all of them, in the table's order, when not) in the
+ * order of the ids: made by the machinery a list report's file is, from a list that is not saved. The caller must be
+ * allowed to export the table, and see every record named.
+ */
+export async function exportRecords(
+  pool: Pool, store: RecordStore, ctx: AccessContext, table: TableDef, format: ExportFormat, ids: readonly string[], columns: unknown,
+  opts: { dir: string; now?: () => Date; signal?: AbortSignal },
+): Promise<ExportFile> {
+  return plainlyReports(store.log, 'read', async () => {
+    await store.decide(ctx, table, 'export');
+    await store.requireInSight(ctx, table, ids);
+    const body = tableList(table, columns);
+    return makeFile(pool, store, ctx, { name: table.name, body, table }, format, { ...opts, chosen: { ids, inOrder: true, wide: true } });
+  });
+}
+
+/** The file of a report body found and judged: see `exportReport`. */
+async function makeFile(
+  pool: Pool, store: RecordStore, ctx: AccessContext, found: Exportable, format: ExportFormat,
+  opts: { dir: string; now?: () => Date; signal?: AbortSignal; filters?: ReportFilters; chosen?: ChosenRecords },
 ): Promise<ExportFile> {
   const now = opts.now ?? (() => new Date());
   const { signal } = opts;
-  return plainlyReports(store.log, 'read', async () => {
-    const { name, body, table } = opts.found ?? await exportable(pool, store, ctx, reportId);
-    const day = todayIn(await accountTimeZone(pool, ctx.accountId), now());
-    // The page's own filters narrow the file as they narrow the page; a file carries no title to say so in.
-    const { extra } = await pageFilters(pool, store, ctx, table, opts.filters ?? { date: null, picks: [] });
-    let folder: string | null = null;
-    try {
-      signal?.throwIfAborted();
-      await fs.mkdir(opts.dir, { recursive: true });
-      folder = await fs.mkdtemp(join(opts.dir, FOLDER_PREFIX));
-      const path = join(folder, `report.${format}`);
-      if (body.kind === 'list') {
-        await store.reportRecords(ctx, table, body, async (records) => {
-          const { header, rows } = listLines(records);
-          await writeFile(path, format, header, rows);
-        }, { signal, extra });
-      } else {
-        const result = await store.summarise(ctx, table, body, extra);
-        signal?.throwIfAborted();
-        if (result.truncated) throw new AppError('invalid', REPORT_MESSAGES.exportTruncated);
-        const scope = { fields: table.fields, tables: await scopeOf(pool, table) };
-        const kinds = body.groups.map((g): ValueKind | null => {
-          const field = table.fields.find((f) => f.id === g.fieldId);
-          return field ? fieldValueKind(field, scope) : null;
-        });
-        const { header, rows } = summaryLines(body, table, kinds, result);
+  const { name, body, table } = found;
+  const day = todayIn(await accountTimeZone(pool, ctx.accountId), now());
+  // The page's own filters narrow the file as they narrow the page; a file carries no title to say so in.
+  const { extra } = await pageFilters(pool, store, ctx, table, opts.filters ?? { date: null, picks: [] });
+  let folder: string | null = null;
+  try {
+    signal?.throwIfAborted();
+    await fs.mkdir(opts.dir, { recursive: true });
+    folder = await fs.mkdtemp(join(opts.dir, FOLDER_PREFIX));
+    const path = join(folder, `report.${format}`);
+    if (body.kind === 'list') {
+      await store.reportRecords(ctx, table, body, async (records) => {
+        const { header, rows } = listLines(records);
         await writeFile(path, format, header, rows);
-      }
-      const { size } = await fs.stat(path);
-      const made = folder;
-      return {
-        path, name: exportFileName(name, day, format), size, contentType: CONTENT_TYPES[format],
-        remove: () => fs.rm(made, { recursive: true, force: true }),
-      };
-    } catch (err) {
-      if (folder !== null) await removeAfterFailure(folder, store.log);
-      throw answered(err, store.log);
+      }, { signal, extra, chosen: opts.chosen });
+    } else {
+      const result = await store.summarise(ctx, table, body, extra);
+      signal?.throwIfAborted();
+      if (result.truncated) throw new AppError('invalid', REPORT_MESSAGES.exportTruncated);
+      const scope = { fields: table.fields, tables: await scopeOf(pool, table) };
+      const kinds = body.groups.map((g): ValueKind | null => {
+        const field = table.fields.find((f) => f.id === g.fieldId);
+        return field ? fieldValueKind(field, scope) : null;
+      });
+      const { header, rows } = summaryLines(body, table, kinds, result);
+      await writeFile(path, format, header, rows);
     }
-  });
+    const { size } = await fs.stat(path);
+    const made = folder;
+    return {
+      path, name: exportFileName(name, day, format), size, contentType: CONTENT_TYPES[format],
+      remove: () => fs.rm(made, { recursive: true, force: true }),
+    };
+  } catch (err) {
+    if (folder !== null) await removeAfterFailure(folder, store.log);
+    throw answered(err, store.log);
+  }
 }

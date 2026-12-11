@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs';
 import type { ReadGate } from '../records/readGate.js';
 import { tmpdir } from 'node:os';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { ExportFormat, ReportView } from '@tabulary/shared';
 import { readReportFiltersFrom } from '@tabulary/shared/report-filters';
 import { REPORT_LIMITS, REPORT_MESSAGES } from '@tabulary/shared/reports';
@@ -12,10 +12,11 @@ import type { Pool } from '../db.js';
 import { AppError } from '../errors.js';
 import { contentDisposition } from '../files/routes.js';
 import { notFound } from '../lib/common.js';
+import { chosenIds } from '../records/bulkIds.js';
 import { RecordStore } from '../records/store.js';
-import { EXPORT_FORMATS, exportReport, exportUnmade, exportable, type ExportFile } from './export.js';
+import { EXPORT_FORMATS, exportRecords, exportReport, exportUnmade, exportable, type ExportFile } from './export.js';
 import {
-  createReport, deleteReport, listAppReports, listReports, plainlyReports, previewReport, readReport, reorderReports, runReport,
+  chosenRecords, createReport, deleteReport, listAppReports, listReports, plainlyReports, previewReport, readReport, reorderReports, runReport,
   storedReport, tableIdOfReport, updateReport,
 } from './service.js';
 
@@ -127,13 +128,7 @@ export function registerReportRoutes(app: FastifyInstance, deps: { pool: Pool; e
   // a slow or stalled download holds none. When every place is taken the request is answered busy at once. A request
   // abandoned while its file is made (its connection closed before the answer was sent) stops the making: nothing is
   // left, and it is no failure.
-  app.get<{ Params: { reportId: string } }>('/api/reports/:reportId/export', guard, async (req, reply) => {
-    const format = formatOf(req.query);
-    const filters = readReportFiltersFrom(req.query);
-    const ctx = await reportContext(req.me, req.params.reportId);
-    // A report the caller may not run, or not export, is answered so before any place is asked for, so a busy server
-    // never tells them it is there.
-    const found = await plainlyReports(store.log, 'read', () => exportable(pool, store, ctx, req.params.reportId));
+  async function sendFile(req: FastifyRequest, reply: FastifyReply, make: (signal: AbortSignal) => Promise<ExportFile>) {
     if (exporting >= REPORT_LIMITS.exportsAtOnce) throw new AppError('busy', REPORT_MESSAGES.exportBusy);
     exporting += 1;
     let placeHeld = true;
@@ -151,7 +146,7 @@ export function registerReportRoutes(app: FastifyInstance, deps: { pool: Pool; e
     if (req.raw.socket.destroyed) abandon.abort();
     let file: ExportFile;
     try {
-      file = await exportReport(pool, store, ctx, req.params.reportId, format, { dir: exportDir, signal: abandon.signal, found, filters });
+      file = await make(abandon.signal);
     } catch (err) {
       givePlaceBack();
       if (!abandon.signal.aborted) throw err;
@@ -196,6 +191,55 @@ export function registerReportRoutes(app: FastifyInstance, deps: { pool: Pool; e
       'cache-control': 'no-store',
       'x-content-type-options': 'nosniff',
     }).send(body);
+  }
+
+  app.get<{ Params: { reportId: string } }>('/api/reports/:reportId/export', guard, async (req, reply) => {
+    const format = formatOf(req.query);
+    const filters = readReportFiltersFrom(req.query);
+    const ctx = await reportContext(req.me, req.params.reportId);
+    // A report the caller may not run, or not export, is answered so before any place is asked for, so a busy server
+    // never tells them it is there.
+    const found = await plainlyReports(store.log, 'read', () => exportable(pool, store, ctx, req.params.reportId));
+    return sendFile(req, reply, (signal) => exportReport(pool, store, ctx, req.params.reportId, format, { dir: exportDir, signal, found, filters }));
+  });
+
+  // The same file of only the records ticked on the report's page (`ids` in the body: too many for an address).
+  app.post<{ Params: { reportId: string } }>('/api/reports/:reportId/export', guard, async (req, reply) => {
+    const format = formatOf(req.query);
+    const filters = readReportFiltersFrom(req.query);
+    const ctx = await reportContext(req.me, req.params.reportId);
+    const found = await plainlyReports(store.log, 'read', () => exportable(pool, store, ctx, req.params.reportId));
+    const chosen = chosenIds(bodyOf(req.body)['ids']);
+    return sendFile(req, reply, (signal) => exportReport(pool, store, ctx, req.params.reportId, format, { dir: exportDir, signal, found, filters, chosen }));
+  });
+
+  // A page of a list of only the records with these ids, as a report's page is read: what a report's print reads when it was opened with rows ticked.
+  app.post<{ Params: { reportId: string } }>('/api/reports/:reportId/run', guard, async (req) => {
+    const page = pageOf(req.query);
+    const size = sizeOf(req.query);
+    const filters = readReportFiltersFrom(req.query);
+    const ctx = await reportContext(req.me, req.params.reportId);
+    return runReport(pool, store, ctx, req.params.reportId, page, size, filters, chosenIds(bodyOf(req.body)['ids']));
+  });
+
+  // A table's own records, ticked on its page, as a file: the fields in `columns` (all of them, in the table's order, when not given) in the order of `ids`.
+  app.post<{ Params: { tableId: string } }>('/api/tables/:tableId/records/export', guard, async (req, reply) => {
+    const format = formatOf(req.query);
+    const { ctx, table } = await resolveTableContext(pool, req.me, req.params.tableId);
+    const body = bodyOf(req.body);
+    const ids = chosenIds(body['ids']);
+    await store.decide(ctx, table, 'export');
+    return sendFile(req, reply, (signal) => exportRecords(pool, store, ctx, table, format, ids, body['columns'], { dir: exportDir, signal }));
+  });
+
+  // A page of a table's own ticked records, read as a list is, for the print view; `timeZone` is the account's, for its stamp.
+  app.post<{ Params: { tableId: string } }>('/api/tables/:tableId/records/chosen', guard, async (req) => {
+    const page = pageOf(req.query);
+    const size = sizeOf(req.query);
+    const { ctx, table } = await resolveTableContext(pool, req.me, req.params.tableId);
+    const body = bodyOf(req.body);
+    const result = await chosenRecords(store, ctx, table, chosenIds(body['ids']), body['columns'], page, size);
+    return { ...result, timeZone: await accountTimeZone(pool, ctx.accountId) };
   });
 
   app.patch<{ Params: { reportId: string } }>('/api/reports/:reportId', guard, async (req) => {
