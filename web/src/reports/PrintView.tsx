@@ -345,7 +345,7 @@ function PrintGroupSection({ fields, group }: { fields: FieldDef[]; group: Print
 }
 
 /** A number, a date or yes/no reads wrongly broken across lines, so its cell keeps it whole; other values wrap. */
-const keptWhole = (f: FieldDef) => f.type === 'number' || f.type === 'date' || f.type === 'checkbox' || f.type === 'rollup'
+const keptWhole = (f: FieldDef) => f.type === 'number' || f.type === 'date' || f.type === 'checkbox' || f.type === 'rollup' || f.type === 'autonumber'
   || (f.config?.kind === 'formula' && f.config.resultType !== 'text');
 /** How a value's cell may wrap on paper: kept whole, broken only between words when its words are short, or anywhere. */
 function cellClass(f: FieldDef, text: string, wordLength: number) {

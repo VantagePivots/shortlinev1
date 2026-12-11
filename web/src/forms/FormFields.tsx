@@ -1,5 +1,6 @@
 import { useId } from 'react';
 import type { CellValue, FieldDef, FormDef, FormField, RecordDto, TableDef } from '@tabulary/shared';
+import { AUTONUMBER_MESSAGES } from '@tabulary/shared/autonumber';
 import { formInputs, formShows, isRequiredOn } from '@tabulary/shared/forms';
 import { rightsOf } from '../access';
 import { AttachmentFiles, AttachmentInput } from '../files/AttachmentInput';
@@ -17,7 +18,7 @@ export interface FormFieldsProps {
   values: Record<string, CellValue>;
   errors: Record<string, string>;
   onChange(fieldId: string, value: CellValue): void;
-  /** Whose calculated lines to show; null on a new entry, which shows none. */
+  /** Whose calculated lines to show; null on a new entry, which shows none but an Automatic number's: Given when saved. */
   saved: RecordDto | null;
   /**
    * On a new entry, what each field starts with (its default): a field the reader's role makes read-only shows this, the
@@ -57,7 +58,10 @@ function linesOf(form: FormDef, table: TableDef, withCalculated: boolean): Line[
     if (withCalculated || entry.default !== null) byId.set(field.id, { entry, field, input: false });
   }
   for (const { entry, field } of writableInputs(form, table)) byId.set(field.id, { entry, field, input: true });
-  if (withCalculated) for (const { entry, field } of formShows(form.fields, table)) byId.set(field.id, { entry, field, input: false });
+  for (const { entry, field } of formShows(form.fields, table)) {
+    // A new entry has no number to show yet, but says it will be given one.
+    if (withCalculated || field.type === 'autonumber') byId.set(field.id, { entry, field, input: false });
+  }
   return form.fields.flatMap((entry) => byId.get(entry.fieldId) ?? []);
 }
 
@@ -74,7 +78,7 @@ export function FormFields({ table, form, values, errors, onChange, saved, start
             <InputLine field={field} required={isRequiredOn(entry, field)} value={values[field.id] ?? null} error={errors[field.id]}
               readOnly={readOnly} quiet={field.id !== speaker} uploads={uploads} onChange={(v) => { if (!readOnly) onChange(field.id, v); }} />
           ) : (
-            <ShownLine field={field} value={(saved ? saved.values : starting ?? values)[field.id] ?? null} />
+            <ShownLine field={field} value={(saved ? saved.values : starting ?? values)[field.id] ?? null} fresh={saved === null} />
           )}
         </div>
       ))}
@@ -93,9 +97,9 @@ function Head({ field, required, htmlFor, requiredId }: { field: FieldDef; requi
 }
 
 /** A value the reader cannot change: as text, or for files, each one to open. */
-function ShownLine({ field, value }: { field: FieldDef; value: CellValue }) {
+function ShownLine({ field, value, fresh }: { field: FieldDef; value: CellValue; fresh: boolean }) {
   const files = field.type === 'attachment' ? filesOf(value) : [];
-  if (files.length === 0) return <CalculatedLine field={field} value={value} />;
+  if (files.length === 0) return <CalculatedLine field={field} value={value} fresh={fresh} />;
   return (
     <>
       <Head field={field} required={false} />
@@ -104,12 +108,14 @@ function ShownLine({ field, value }: { field: FieldDef; value: CellValue }) {
   );
 }
 
-function CalculatedLine({ field, value }: { field: FieldDef; value: CellValue }) {
+function CalculatedLine({ field, value, fresh }: { field: FieldDef; value: CellValue; fresh: boolean }) {
   const id = useId();
+  // On a new entry an Automatic number has no value yet: it is given when the record is saved.
+  const text = fresh && field.type === 'autonumber' ? AUTONUMBER_MESSAGES.given : displayText(value, field);
   return (
     <>
       <Head field={field} required={false} htmlFor={id} />
-      <output id={id} className="calculated">{displayText(value, field)}</output>
+      <output id={id} className="calculated">{text}</output>
     </>
   );
 }

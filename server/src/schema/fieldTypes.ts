@@ -11,7 +11,7 @@ export const PG_TYPE: Record<PlainFieldType, string> = {
   choice: 'text',
 };
 
-export const FIELD_TYPES: readonly FieldType[] = [...PLAIN_FIELD_TYPES, 'link', 'lookup', 'rollup', 'formula', 'attachment', 'user'];
+export const FIELD_TYPES: readonly FieldType[] = [...PLAIN_FIELD_TYPES, 'link', 'lookup', 'rollup', 'formula', 'attachment', 'user', 'autonumber'];
 
 /** Text, number, date, checkbox and choice: the shared rule. */
 export const isPlainType = isPlainFieldType;
@@ -20,14 +20,18 @@ export function isFieldType(v: unknown): v is FieldType {
   return typeof v === 'string' && (FIELD_TYPES as readonly string[]).includes(v);
 }
 
-/** Lookups, rollups and formulas are worked out when records are read: they have no column and are never written (the shared rule). */
+/**
+ * Lookups, rollups and formulas are worked out when records are read and have no column; an Automatic number has one,
+ * but the server alone writes it, when the record is made. None is ever written by a person (the shared rule).
+ */
 export const isCalculatedType = isCalculatedFieldType;
 
 /**
- * Whether a field of this type has a column in its record table: a plain field, a link or a person field. A calculated
- * field is worked out when read, and an attachment field's files are kept in core.files.
+ * Whether a field of this type has a column in its record table: a plain field, a link, a person field or an
+ * Automatic number. A lookup, rollup or formula is worked out when read, and an attachment field's files are kept in
+ * core.files.
  */
-export const hasColumn = (type: FieldType): boolean => isPlainType(type) || type === 'link' || type === 'user';
+export const hasColumn = (type: FieldType): boolean => isPlainType(type) || type === 'link' || type === 'user' || type === 'autonumber';
 
 /** Column definition for a link field: the target record id, refusing deletes of a linked target record. */
 export function linkColumnSql(accountId: string, targetTableId: string, fieldId: string): string {

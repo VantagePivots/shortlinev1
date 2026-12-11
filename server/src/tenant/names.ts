@@ -34,6 +34,8 @@ export const linkConstraintName = (fieldId: string): string => `k_${hex(fieldId)
 export const linkIndexName = (fieldId: string): string => `i_${hex(fieldId)}`;
 /** The index of a person field's column, which `is me` and a rule naming a person read through. */
 export const userIndexName = (fieldId: string): string => `ui_${hex(fieldId)}`;
+/** The unique index of an Automatic number field's column: no two records of a table are ever given one number. */
+export const autoNumberIndexName = (fieldId: string): string => `an_${hex(fieldId)}`;
 export const labelAlias = (fieldId: string): string => `l_${hex(fieldId)}`;
 export const formulaAlias = (fieldId: string): string => `x_${hex(fieldId)}`;
 

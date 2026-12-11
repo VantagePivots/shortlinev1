@@ -116,6 +116,7 @@ function fieldInput(made: Made, tableKey: string, f: TemplateField) {
       childTableId: made.tableId(f.from), linkFieldId: made.fieldId(f.from, f.link), fn: f.fn,
       ...(f.field === undefined ? {} : { targetFieldId: made.fieldId(f.from, f.field) }) } };
     case 'formula': return { ...base, config: { expression: f.formula } };
+    case 'autonumber': return { ...base, config: { prefix: f.prefix, digits: f.digits, next: f.next } };
     default: return base;
   }
 }

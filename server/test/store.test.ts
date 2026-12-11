@@ -347,13 +347,16 @@ test('the store answers database errors plainly and logs each one it maps, at wa
   expect(storeError({ code: '42703', message: 'column "f_1" does not exist' }, log)).toMatchObject(changing);
   expect(storeError({ code: '40P01', message: 'deadlock detected' }, log)).toMatchObject(changing);
   expect(storeError({ code: '42P01', message: 'relation "t_1" does not exist' }, log)).toMatchObject({ code: 'not_found', message: 'Not found' });
-  const other = { code: '23502', message: 'null value in column' };
+  // A number column left empty means a field was added since the design was read.
+  expect(storeError({ code: '23502', message: 'null value in column "f_1"' }, log)).toMatchObject(changing);
+  const other = { code: '23503', message: 'violates foreign key constraint' };
   expect(storeError(other, log)).toBe(other);
   expect(lines).toEqual([
     [{ pgCode: '57014', pgMessage: 'canceling statement due to statement timeout' }, 'record store answered busy'],
     [{ pgCode: '42703', pgMessage: 'column "f_1" does not exist' }, 'record store answered busy'],
     [{ pgCode: '40P01', pgMessage: 'deadlock detected' }, 'record store answered busy'],
     [{ pgCode: '42P01', pgMessage: 'relation "t_1" does not exist' }, 'record store answered not found'],
+    [{ pgCode: '23502', pgMessage: 'null value in column "f_1"' }, 'record store answered busy'],
   ]);
 });
 

@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { FieldDef, ReportSummary, TableDef } from '@tabulary/shared';
 import { api, ApiFailure, formErrors } from '../api/client';
 import { FormAlert, TextField } from '../ui';
+import { AutoNumberSettings, checkDraft, startingDraft } from './AutoNumberSettings';
 import { ChoicesField, linesOf } from './ChoicesField';
 import { ConfirmDialog, ConfirmWithFilesDialog, deleteQuestion, Modal } from './Dialogs';
 import { holdProps } from './hold';
@@ -12,7 +13,7 @@ import { fetchReports, refreshReports, reportsKey } from '../reports/api';
 import { fetchAppTables, recordsKey, tableKey, tablePath, tablesKey } from './useRecords';
 import { isSimpleValue, offersRequired, recordNameField } from './values';
 
-type View = 'closed' | 'options' | 'rename' | 'choices' | 'formula' | 'delete';
+type View = 'closed' | 'options' | 'rename' | 'choices' | 'formula' | 'numbering' | 'delete';
 
 /** Whether the report stops the field's delete, as the server decides (`blocks` in server/src/reports/fields.ts). */
 const blocksDelete = (r: ReportSummary, fieldId: string): boolean =>
@@ -89,6 +90,60 @@ function EditFormulaDialog({ field, table, onClose }: { field: FieldDef; table: 
           <div className="actions"><button type="button" onClick={onClose}>Cancel</button></div>
         </>
       )}
+    </Modal>
+  );
+}
+
+/**
+ * Change an Automatic number's start, least digits and next number. The numbers already given keep what they were
+ * given: only records made from now on follow the new settings, and the next number can only be raised.
+ */
+function EditNumberingDialog({ field, table, onClose }: { field: FieldDef; table: TableDef; onClose(): void }) {
+  const queryClient = useQueryClient();
+  const config = field.config?.kind === 'autonumber' ? field.config : undefined;
+  const [draft, setDraft] = useState(() => startingDraft(config));
+  const [errors, setErrors] = useState<{ prefix?: string; digits?: string; next?: string }>({});
+  const [general, setGeneral] = useState<string | null>(null);
+  const checked = checkDraft(draft, config?.next);
+  const unchanged = config !== undefined && checked.ok
+    && checked.settings.prefix === config.prefix && checked.settings.digits === config.digits && checked.settings.next === config.next;
+
+  const save = useMutation({
+    mutationFn: (body: { prefix: string; digits: number; next: number }) => api<FieldDef>('PATCH', `/api/fields/${field.id}`, { config: body }),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: tableKey(field.tableId) }),
+        queryClient.invalidateQueries({ queryKey: tablesKey(table.appId) }),
+      ]);
+      onClose();
+    },
+    onError: (err) => {
+      const { fields, general: rest } = formErrors(err, ['prefix', 'digits', 'next']);
+      setErrors({ ...(fields.prefix ? { prefix: fields.prefix } : {}), ...(fields.digits ? { digits: fields.digits } : {}), ...(fields.next ? { next: fields.next } : {}) });
+      setGeneral(rest);
+    },
+  });
+
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    if (!checked.ok || unchanged || save.isPending) return;
+    setErrors({});
+    setGeneral(null);
+    save.mutate(checked.settings);
+  }
+
+  return (
+    <Modal title={`Edit numbering for ${field.name}`} onClose={onClose}>
+      <form onSubmit={submit} noValidate>
+        <p className="hint">Numbers already given stay as they are. A new start or digits apply to the records made from now on, and the next number can only be raised.</p>
+        <AutoNumberSettings value={draft} serverErrors={errors} {...(config ? { lowest: config.next } : {})} autoFocus
+          onChange={(next) => { setDraft(next); setErrors({}); }} />
+        <FormAlert message={general} />
+        <div className="actions">
+          <button type="submit" className="primary" disabled={!checked.ok || unchanged || save.isPending}>Save</button>
+          <button type="button" onClick={onClose}>Cancel</button>
+        </div>
+      </form>
     </Modal>
   );
 }
@@ -226,6 +281,7 @@ export function FieldMenu({ field, table }: { field: FieldDef; table: TableDef }
             <button type="button" onClick={() => setView('rename')}>Rename</button>
             {field.type === 'choice' ? <button type="button" onClick={editChoices}>Edit choices</button> : null}
             {field.type === 'formula' ? <button type="button" onClick={() => setView('formula')}>Edit formula</button> : null}
+            {field.type === 'autonumber' ? <button type="button" onClick={() => setView('numbering')}>Edit numbering</button> : null}
             {offersRequired(field.type) ? (
               <button type="button" aria-pressed={field.required} {...holdProps(patch.isPending)}
                 onClick={() => { if (patch.isPending) return; setGeneral(null); patch.mutate({ required: !field.required }); }}>
@@ -270,6 +326,7 @@ export function FieldMenu({ field, table }: { field: FieldDef; table: TableDef }
       ) : null}
 
       {view === 'formula' ? <EditFormulaDialog field={field} table={table} onClose={close} /> : null}
+      {view === 'numbering' ? <EditNumberingDialog field={field} table={table} onClose={close} /> : null}
 
       {view === 'delete' && holdsFiles ? (
         <ConfirmWithFilesDialog name={field.name} tableId={table.id} filesOf={(counts) => counts.byField[field.id] ?? 0} reports={losing}

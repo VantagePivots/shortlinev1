@@ -10,7 +10,11 @@ import { checkStatements, RECORD_COLUMN_TYPES, RestoreRefused, restoreAccount } 
 import { runMigrations } from '../src/migrate.js';
 import { createPool } from '../src/db.js';
 import { sweepOnce } from '../src/files/sweeper.js';
-import { columnName, qualified, schemaName } from '../src/tenant/names.js';
+import { readAutoNumberConfig } from '@tabulary/shared/autonumber';
+import { withTransaction } from '../src/db.js';
+import { giveNumbers } from '../src/records/autoNumber.js';
+import { getTable } from '../src/schema/load.js';
+import { autoNumberIndexName, columnName, qualified, schemaName } from '../src/tenant/names.js';
 import { filesIn, jpeg, upload } from './files.js';
 import { trackHarnesses, type Harness } from './harness.js';
 
@@ -43,6 +47,8 @@ async function farm(h: Harness, email: string, machines: string[]) {
   const name = (await call('POST', `/api/tables/${equipment}/fields`, { name: 'Name', type: 'text' })).json().id as string;
   await h.app.inject({ method: 'PATCH', url: `/api/tables/${equipment}`, headers: { cookie: o.cookie }, payload: { labelFieldId: name } });
   const photos = (await call('POST', `/api/tables/${equipment}/fields`, { name: 'Photos', type: 'attachment' })).json().id as string;
+  // Every machine is numbered as it is added: the counter is part of what a backup holds.
+  const assetNo = (await call('POST', `/api/tables/${equipment}/fields`, { name: 'Asset no.', type: 'autonumber', config: { prefix: 'EQ-', digits: 4 } })).json().id as string;
   const machine = (await call('POST', `/api/tables/${jobs}/fields`, { name: 'Machine', type: 'link', config: { targetTableId: equipment } })).json().id as string;
   const cost = (await call('POST', `/api/tables/${jobs}/fields`, { name: 'Cost', type: 'number' })).json().id as string;
   const due = (await call('POST', `/api/tables/${jobs}/fields`, { name: 'Due', type: 'date' })).json().id as string;
@@ -55,7 +61,7 @@ async function farm(h: Harness, email: string, machines: string[]) {
     const job = await call('POST', `/api/tables/${jobs}/records`, { values: { [machine]: rec.id, [cost]: '1250.5', [due]: '2026-12-07', [done]: true, [who]: o.userId } });
     if (job.statusCode !== 201) throw new Error(`job not added: ${job.body}`);
   }
-  return { o, call, appId, equipment, jobs, name, photos, cost };
+  return { o, call, appId, equipment, jobs, name, photos, cost, assetNo };
 }
 /** Every row of every one of the account's `core` tables, as text. */
 async function coreRows(pool: pg.Pool, accountId: string) {
@@ -213,8 +219,14 @@ test('one account is restored into a scratch database, the same as it was, and t
     for (const f of aFiles) expect(sha256(await readFile(join(filesTo, f)))).toBe(sha256(await readFile(join(h.filesDir, f))));
     expect((await readdir(filesTo)).sort()).toEqual([schemaName(a.o.accountId), schemaName(b.o.accountId)].sort());
     expect({ a: await everything(h.pool, a.o.accountId), b: await everything(h.pool, b.o.accountId) }).toEqual(before);
+    // The counter came back with the account: the next record made there is given the number after the last one given.
+    const equipmentTable = (await getTable(target.pool, a.equipment))!;
+    expect(readAutoNumberConfig(equipmentTable.fields.find((f) => f.id === a.assetNo)!)).toMatchObject({ prefix: 'EQ-', next: 3 });
+    expect((await target.pool.query('select count(*)::int as n from pg_indexes where indexname = $1', [autoNumberIndexName(a.assetNo)])).rows[0].n).toBe(1);
+    const given = await withTransaction(target.pool, (c) => giveNumbers(c, equipmentTable, 2));
+    expect(given.get(a.assetNo)).toEqual(['EQ-0003', 'EQ-0004']);
     // A record added there gets a number of its own: the sequences came too.
-    const added = await target.pool.query(`insert into ${qualified(a.o.accountId, a.equipment)} (created_by, updated_by) values ($1, $1) returning id::int as id`, [a.o.userId]);
+    const added = await target.pool.query(`insert into ${qualified(a.o.accountId, a.equipment)} (created_by, updated_by, ${columnName(a.assetNo)}) values ($1, $1, $2) returning id::int as id`, [a.o.userId, given.get(a.assetNo)![0]]);
     expect(added.rows[0].id).toBe(3);
     // Restored again, it is refused and changes nothing.
     const whole = await wholeDatabase(target.pool);

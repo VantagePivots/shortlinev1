@@ -27,9 +27,9 @@ export function isFormInputField(field: FieldDef): boolean {
 
 const byPosition = (a: FieldDef, b: FieldDef): number => a.position - b.position;
 
-/** Every field a form can take, in field order, required as the table says. */
+/** Every field a form can take, in field order, required as the table says; an Automatic number is there too, as a line that is shown and never filled in. */
 export function defaultForm(table: TableDef): FormDef {
-  const fields: FormField[] = table.fields.filter(isFormInputField).sort(byPosition).map((f) =>
+  const fields: FormField[] = table.fields.filter((f) => isFormInputField(f) || f.type === 'autonumber').sort(byPosition).map((f) =>
     ({ fieldId: f.id, hidden: false, required: f.required, default: null, keep: false }));
   return { id: DEFAULT_FORM_ID, name: DEFAULT_FORM_NAME, tableId: table.id, fields };
 }
@@ -83,7 +83,9 @@ export function formDesignProblems(entries: readonly FormFieldInput[], table: Ta
     if (!field) continue;
     present.add(field.id);
     if (isCalculatedFieldType(field.type)) {
-      if (entry.hidden || entry.required || entry.keep || entry.default !== null) problems[field.id] = 'A calculated field can only be shown';
+      if (entry.hidden || entry.required || entry.keep || entry.default !== null) {
+        problems[field.id] = field.type === 'autonumber' ? 'An automatic number can only be shown' : 'A calculated field can only be shown';
+      }
     } else if (field.type === 'attachment') {
       if (entry.hidden || entry.keep || entry.default !== null) problems[field.id] = ATTACHMENT_CANT.beHiddenOnForm;
     } else if (field.type === 'user') {

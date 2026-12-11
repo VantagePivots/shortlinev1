@@ -18,7 +18,8 @@ export type TemplateField = { name: string; required?: boolean } & (
   | { type: 'link'; to: string }                                                   // a table's key
   | { type: 'lookup'; link: string; field: string }                               // a link field of this table; a field of the table it points at
   | { type: 'rollup'; from: string; link: string; fn: RollupFn; field?: string }  // a table's key, its link field that points here, the field totalled
-  | { type: 'formula'; formula: string });
+  | { type: 'formula'; formula: string }
+  | { type: 'autonumber'; prefix?: string; digits?: number; next?: number });   // numbers the table's records; the counter starts at `next` (1)
 export interface TemplateExample { key?: string; values: Record<string, TemplateValue> }   // values by field name
 /** `nameField` only when records are named by a field other than the table's first plain one. */
 export interface TemplateTable { key: string; name: string; nameField?: string; fields: TemplateField[]; examples: TemplateExample[] }

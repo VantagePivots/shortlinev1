@@ -13,6 +13,9 @@
 //      and a mail row (core.mail), which nothing else locks, so they close no cycle with the rows above. The operator's
 //      delete-account is the one call that takes this row after it has dropped the account's tables, and then deletes the
 //      account's own row (see the last paragraph).
+// Automatic numbers: a record create takes the counter rows (core.field_counters) of its table's automatic number fields
+// in field id order, and never the field's own row. A design call that changes numbering takes the field's row (5) and
+// then the counter row, so the two orders meet only at the counter row and close no cycle.
 // Taking them in any other order lets two calls deadlock. Each call re-checks, after taking its locks, that the table
 // or field still belongs to the caller's app; one that finds its app or table gone answers not_found. A design call
 // given a client inside a transaction joins it and inherits the caller's lock order, its locks added to those the
@@ -88,10 +91,11 @@
 // truthfully: the operator is told to try again, a write answers that someone else is changing the app, the clock tries
 // again at its next tick.
 import { randomUUID } from 'node:crypto';
-import type { FieldDef, FieldType, TableDef } from '@tabulary/shared';
+import type { AutoNumberConfig, FieldDef, FieldType, TableDef } from '@tabulary/shared';
 import { ATTACHMENT_CANT } from '@tabulary/shared/files';
 import { tableNameTaken } from '@tabulary/shared/import';
 import { PERSON_CANT } from '@tabulary/shared/roles';
+import { AUTONUMBER_LIMITS, AUTONUMBER_MESSAGES, checkAutoNumberSettings } from '@tabulary/shared/autonumber';
 import { checkFormula, formulaErrorText, recordNameField } from '@tabulary/shared/formula';
 import { authorize, isSeeingAs, seeingAsRefusal, type AccessContext } from '../access/authorize.js';
 import { release } from '../billing/counts.js';
@@ -106,12 +110,12 @@ import {
   appChanging, fieldColumns, isDeadlock, isForeignKeyViolation, isQueryCanceled, isUniqueViolation, isUuid, notFound, toFieldDef,
   validateName, type FieldRow,
 } from '../lib/common.js';
-import { columnName, linkIndexName, qualified, quoteIdent, userIndexName } from '../tenant/names.js';
+import { autoNumberIndexName, columnName, linkIndexName, qualified, quoteIdent, userIndexName } from '../tenant/names.js';
 import { dependentsOfField, dependentsOfTable } from './dependents.js';
 import { checkFieldConfig, formulaTextOf, tablesToLock } from './fieldConfig.js';
 import { brokenDependents } from './formulaDesign.js';
 import { PG_TYPE, hasColumn, isCalculatedType, isFieldType, isPlainType, linkColumnSql, userColumnSql } from './fieldTypes.js';
-import { getTable, getTables, withFormulaText, type Queryable } from './load.js';
+import { getTable, getTables, withCounters, withFormulaText, type Queryable } from './load.js';
 
 export { getTable };
 
@@ -121,7 +125,9 @@ export const MAX_OPTION_LENGTH = 80;
 
 const invalid = (fields: Record<string, string>) => new AppError('invalid', 'Some fields need attention', fields);
 const formsWouldStop = (names: string[]) => invalid({ required: `These forms would stop working: ${names.join(', ')}` });
-const calculatedRequired = () => invalid({ required: "A calculated field can't be required" });
+const calculatedRequired = (type?: FieldType) => invalid({
+  required: type === 'autonumber' ? AUTONUMBER_MESSAGES.notRequired : "A calculated field can't be required",
+});
 
 /**
  * What a design change's database error is answered as. An insert that finds its app or table deleted by a call that
@@ -354,9 +360,11 @@ export async function listTables(q: Queryable, appId: string): Promise<TableDef[
     list.push(toFieldDef(r));
     byTable.set(r.table_id, list);
   }
-  return tables.rows.map((t) => withFormulaText({
+  const made = tables.rows.map((t) => withFormulaText({
     id: t.id, appId, name: t.name, labelFieldId: t.label_field_id, fields: byTable.get(t.id) ?? [],
   }));
+  const counted = await withCounters(q, made);
+  return made.map((t) => counted.get(t.id)!);
 }
 
 /** Trims and checks a choice list: 1 to 100 options, each 1 to 80 characters, unique ignoring case. */
@@ -393,7 +401,7 @@ export async function addField(
   if (!isFieldType(input.type)) throw invalid({ type: 'Choose a field type' });
   const type = input.type;
   const required = validateRequired(input.required);
-  if (required && isCalculatedType(type)) throw calculatedRequired();
+  if (required && isCalculatedType(type)) throw calculatedRequired(type);
   let options: string[] | null = null;
   if (type === 'choice') {
     options = validateOptions(input.options);
@@ -415,12 +423,14 @@ export async function addField(
     );
     if (rows[0]!.n >= MAX_FIELDS) throw new AppError('invalid', 'A table can have up to 200 fields');
     const next = rows[0]!.next;
+    // An Automatic number's row keeps its prefix and digits; the number to give next is its counter's (core.field_counters).
+    const stored = config?.kind === 'autonumber' ? { kind: 'autonumber', prefix: config.prefix, digits: config.digits } : config;
     try {
       await client.query(
         `insert into core.fields (id, table_id, name, type, required, position, options, config)
          values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb)`,
         [id, tableId, name, type, required, next,
-          options === null ? null : JSON.stringify(options), config === null ? null : JSON.stringify(config)],
+          options === null ? null : JSON.stringify(options), stored === null ? null : JSON.stringify(stored)],
       );
     } catch (err) {
       if (isUniqueViolation(err)) throw duplicateField(name);
@@ -435,6 +445,8 @@ export async function addField(
     } else if (type === 'user') {
       await client.query(`alter table ${own} add column ${column} ${userColumnSql()}`);
       await client.query(`create index ${quoteIdent(userIndexName(id))} on ${own} (${column})`);
+    } else if (config?.kind === 'autonumber') {
+      await addAutoNumberColumn(client, own, id, config);
     } else if (config?.kind === 'link') {
       if (config.targetTableId !== tableId.toLowerCase()) {
         await client.query(`lock table ${qualified(ctx.accountId, config.targetTableId)} in share row exclusive mode`);
@@ -443,10 +455,38 @@ export async function addField(
       await client.query(`create index ${quoteIdent(linkIndexName(id))} on ${own} (${column})`);
     }
     // A formula's text is rebuilt from its tree with the table's field names, this new field included.
-    const shown = type === 'formula' ? (await getTable(client, tableId))!.fields.find((f) => f.id === id)!.config : config;
+    const shown = type === 'formula' || type === 'autonumber'
+      ? (await getTable(client, tableId))!.fields.find((f) => f.id === id)!.config : config;
     return { position: next, config: shown as FieldDef['config'] };
   });
   return { id, tableId, name, type, required, position, options, config };
+}
+
+/**
+ * Gives a new Automatic number field its column, the records the table already holds their numbers, oldest first
+ * (creation time, then id) from the number to start at, its counter, and the unique index that is the last defence
+ * against a number given twice. The caller holds the table's row and, once the column is added, the record table
+ * itself, so no record is made between the numbering and the commit; the column is then `not null`, so a record made
+ * by a call that read the table's design before this commit fails instead of going without a number.
+ */
+async function addAutoNumberColumn(client: PoolClient, own: string, fieldId: string, config: AutoNumberConfig): Promise<void> {
+  const column = quoteIdent(columnName(fieldId));
+  await client.query(`alter table ${own} add column ${column} text`);
+  const count = (await client.query<{ n: number }>(`select count(*)::int as n from ${own}`)).rows[0]!.n;
+  if (config.next + count - 1 > AUTONUMBER_LIMITS.maxNext) {
+    throw invalid({ next: `This table has ${count} records to number, so the next number can be at most ${AUTONUMBER_LIMITS.maxNext - count + 1}` });
+  }
+  if (count > 0) {
+    await client.query(
+      `update ${own} as r set ${column} = $1::text || repeat('0', greatest($2::int - length(s.num::text), 0)) || s.num::text
+         from (select id, $3::bigint - 1 + row_number() over (order by created_at, id) as num from ${own}) as s
+        where r.id = s.id`,
+      [config.prefix, config.digits, config.next],
+    );
+  }
+  await client.query(`alter table ${own} alter column ${column} set not null`);
+  await client.query(`create unique index ${quoteIdent(autoNumberIndexName(fieldId))} on ${own} (${column})`);
+  await client.query('insert into core.field_counters (field_id, next) values ($1, $2)', [fieldId, config.next + count]);
 }
 
 /**
@@ -488,7 +528,7 @@ function patchedBasics(current: FieldRow, patch: FieldPatch): { name: string; re
   const name = patch.name === undefined ? current.name : validateName(patch.name, 'Field');
   let required = current.required;
   if (patch.required !== undefined) required = validateRequired(patch.required);
-  if (required && isCalculatedType(current.type)) throw calculatedRequired();
+  if (required && isCalculatedType(current.type)) throw calculatedRequired(current.type);
   let options = current.options ?? null;
   if (patch.options !== undefined) {
     if (current.type !== 'choice') throw invalid({ options: 'Only choice fields have choices' });
@@ -559,13 +599,53 @@ async function changeFormula(pool: Pool, ctx: AccessContext, fieldId: string, pa
 }
 
 /**
+ * Changes an Automatic number's settings, with any name in the same patch. A setting left out stays as it is. A new
+ * prefix or digits apply to the records made from now on; the numbers given are never touched. The next number can only
+ * be raised: it may not fall at or below one already given, and the counter row is held (after the field's, the lock
+ * order's) while it is checked and written, so no record is numbered in between.
+ */
+async function changeAutoNumber(pool: Pool, ctx: AccessContext, fieldId: string, patch: FieldPatch): Promise<FieldDef> {
+  return designTransaction(pool, async (client) => {
+    const current = await lockField(client, ctx, fieldId);
+    if (current.type !== 'autonumber') throw new AppError('invalid', "A field's settings can't be changed");
+    const { name, required } = patchedBasics(current, patch);
+    const sent = patch.config !== null && typeof patch.config === 'object' && !Array.isArray(patch.config) ? patch.config as Record<string, unknown> : null;
+    if (sent === null) throw invalid({ prefix: AUTONUMBER_MESSAGES.settings });
+    const stored = current.config as { prefix?: unknown; digits?: unknown } | null;
+    const counter = await client.query<{ next: string }>('select next::text as next from core.field_counters where field_id = $1 for update', [current.id]);
+    const given = BigInt(counter.rows[0]?.next ?? '1') - 1n;
+    const checked = checkAutoNumberSettings({
+      prefix: sent.prefix ?? stored?.prefix, digits: sent.digits ?? stored?.digits, next: sent.next ?? Number(given + 1n),
+    });
+    if (!checked.ok) throw invalid(checked.problems);
+    if (BigInt(checked.settings.next) <= given) throw invalid({ next: AUTONUMBER_MESSAGES.nextBelow(Number(given)) });
+    try {
+      await client.query(
+        'update core.fields set name = $2, required = $3, config = $4::jsonb where id = $1',
+        [current.id, name, required, JSON.stringify({ kind: 'autonumber', prefix: checked.settings.prefix, digits: checked.settings.digits })],
+      );
+    } catch (err) {
+      if (isUniqueViolation(err)) throw duplicateField(name);
+      throw err;
+    }
+    if (checked.settings.next !== Number(given + 1n)) {
+      await client.query('update core.field_counters set next = $2 where field_id = $1', [current.id, checked.settings.next]);
+    }
+    return (await getTable(client, current.table_id))!.fields.find((f) => f.id === current.id)!;
+  });
+}
+
+/**
  * Changes a field's name, required flag or choices; a formula's text can change too (`config: { expression }`), and
- * no other field's settings can.
+ * an Automatic number's prefix, digits and next number (`config`). No other field's settings can.
  */
 export async function updateField(pool: Pool, ctx: AccessContext, fieldId: string, patch: FieldPatch): Promise<FieldDef> {
   await requireDesign(ctx, null);
   if (patch && typeof patch === 'object' && 'type' in patch) throw new AppError('invalid', "A field's type can't be changed");
-  if (patch && typeof patch === 'object' && 'config' in patch) return changeFormula(pool, ctx, fieldId, patch);
+  if (patch && typeof patch === 'object' && 'config' in patch) {
+    const kind = isUuid(fieldId) ? (await pool.query<{ type: string }>('select type from core.fields where id = $1', [fieldId])).rows[0]?.type : undefined;
+    return kind === 'autonumber' ? changeAutoNumber(pool, ctx, fieldId, patch) : changeFormula(pool, ctx, fieldId, patch);
+  }
   return designTransaction(pool, async (client) => {
     const current = await lockField(client, ctx, fieldId);
     const { name, required, options } = patchedBasics(current, patch);
@@ -594,7 +674,7 @@ export async function updateField(pool: Pool, ctx: AccessContext, fieldId: strin
       const fieldsBefore = written.fields.map((f) => (f.id === updated.id ? { ...f, options: current.options ?? null } : f));
       await rolesKeepFitting(client, ctx.appId, { ...written, fields: fieldsBefore }, written);
     }
-    if (current.type !== 'formula') return updated;
+    if (current.type !== 'formula' && current.type !== 'autonumber') return updated;
     return (await getTable(client, current.table_id))!.fields.find((f) => f.id === updated.id) ?? updated;
   });
 }

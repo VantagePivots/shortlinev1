@@ -3,7 +3,7 @@ import type {
 } from '../types.js';
 import { ATTACHMENT_CANT, attachmentInFormula } from '../files.js';
 import { PERSON_CANT, personInFormula } from '../people.js';
-import { isPlainFieldType, plainFieldKind } from './fields.js';
+import { isPlainFieldType, isReadAsPlainFieldType, plainFieldKind } from './fields.js';
 import { FORMULA_FUNCTIONS, isFormulaFn } from './functions.js';
 import { FORMULA_LIMITS, NUMBER_LITERAL, echoText, type FormulaError } from './limits.js';
 import { parseFormula, type Expr } from './parse.js';
@@ -454,18 +454,18 @@ export function isSimpleFormula(field: FieldDef, fields: readonly FieldDef[]): b
   for (const id of reachable(formulaRefs(stored.ast), refsOf)) {
     const f = byId.get(id);
     if (!f) return false;
-    if (f.type === 'formula' ? !refsOf(id) : !isPlainFieldType(f.type)) return false;
+    if (f.type === 'formula' ? !refsOf(id) : !isReadAsPlainFieldType(f.type)) return false;
   }
   return true;
 }
 
 /**
- * The field a table's records are named by: the one chosen (`labelFieldId`) while it is a plain field of the table or a
- * simple formula of it; otherwise the first plain field by position; null when there is none.
+ * The field a table's records are named by: the one chosen (`labelFieldId`) while it is a plain field of the table, an
+ * Automatic number or a simple formula of it; otherwise the first plain field by position; null when there is none.
  */
 export function recordNameField(fields: readonly FieldDef[], labelFieldId: string | null): FieldDef | null {
   const chosen = labelFieldId === null ? undefined : fields.find((f) => f.id === labelFieldId);
-  if (chosen && (chosen.type === 'formula' ? isSimpleFormula(chosen, fields) : isPlainFieldType(chosen.type))) return chosen;
+  if (chosen && (chosen.type === 'formula' ? isSimpleFormula(chosen, fields) : isReadAsPlainFieldType(chosen.type))) return chosen;
   return [...fields].sort((a, b) => a.position - b.position).find((f) => isPlainFieldType(f.type)) ?? null;
 }
 
@@ -479,7 +479,7 @@ export function lookupTargetProblem(target: FieldDef | undefined, targetFields: 
   if (target?.type === 'attachment') return ATTACHMENT_CANT.beLookedUp;
   if (target?.type === 'user') return PERSON_CANT.beLookedUp;
   if (target?.type === 'formula') return isSimpleFormula(target, targetFields) ? null : NOT_SIMPLE;
-  return target && isPlainFieldType(target.type) ? null : 'Choose a field in the linked table';
+  return target && isReadAsPlainFieldType(target.type) ? null : 'Choose a field in the linked table';
 }
 
 /**

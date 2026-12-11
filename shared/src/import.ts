@@ -146,6 +146,7 @@ export const IMPORT_MESSAGES = {
   changed: 'Things have changed since the check, so nothing was added. Check the file again.',
   monthFirst: 'Dates written like 03/04/2025 are read month first: March 4, 2025.',
   calculated: 'it is calculated',
+  numbered: 'it is numbered automatically',
   files: "files can't be imported",
   otherKind: "this kind of field can't be imported into",
   readOnly: "you can't change this field",
@@ -242,6 +243,7 @@ export function importableFields(
   for (const f of [...fields].sort((a, b) => a.position - b.position)) {
     if (hidden.has(f.id)) continue;
     if (f.type === 'lookup' || f.type === 'rollup' || f.type === 'formula') cannot.push({ name: f.name, why: IMPORT_MESSAGES.calculated });
+    else if (f.type === 'autonumber') cannot.push({ name: f.name, why: IMPORT_MESSAGES.numbered });
     else if (f.type === 'attachment') cannot.push({ name: f.name, why: IMPORT_MESSAGES.files });
     else if (!isImportableType(f.type)) cannot.push({ name: f.name, why: IMPORT_MESSAGES.otherKind });
     else if (readOnly.has(f.id)) cannot.push({ name: f.name, why: IMPORT_MESSAGES.readOnly });

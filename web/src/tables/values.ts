@@ -1,10 +1,10 @@
 import type { AttachmentValue, CellValue, FieldDef, FieldType, FormulaType, LinkValue, TableDef } from '@tabulary/shared';
 import { filesCountText } from '@tabulary/shared/files';
 import {
-  isCalculatedFieldType, isPlainFieldType, isSimpleFormula, readFormulaConfig, recordNameField as sharedRecordNameField,
+  isCalculatedFieldType, isPlainFieldType, isReadAsPlainFieldType, isSimpleFormula, readFormulaConfig, recordNameField as sharedRecordNameField,
 } from '@tabulary/shared/formula';
 
-/** Lookup, rollup and formula values are worked out by the server; they are shown but never written. */
+/** Lookup, rollup, formula and Automatic number values are worked out or given by the server; they are shown but never written. */
 export const isCalculated = (field: FieldDef): boolean => isCalculatedFieldType(field.type);
 
 /** Text, number, date, checkbox and choice fields: the kinds whose value is stored in the record itself. */
@@ -14,11 +14,12 @@ export const isPlain = (field: FieldDef): boolean => isPlainFieldType(field.type
 export const offersRequired = (type: FieldType): boolean => type !== 'checkbox' && !isCalculatedFieldType(type);
 
 /**
- * A plain field, or a formula that uses only plain fields (directly or through other such formulas): what a lookup can
- * show, a rollup can total and records can be named by. The rule for a formula is the shared one.
+ * A plain field (an Automatic number counts as text), or a formula that uses only plain fields (directly or through
+ * other such formulas): what a lookup can show, a rollup can total and records can be named by. The rule for a formula
+ * is the shared one.
  */
 export function isSimpleValue(field: FieldDef, table: TableDef): boolean {
-  return field.type === 'formula' ? isSimpleFormula(field, table.fields) : isPlain(field);
+  return field.type === 'formula' ? isSimpleFormula(field, table.fields) : isReadAsPlainFieldType(field.type);
 }
 
 /** What kind of value a field holds: a formula's result kind (checkbox for yes/no), else the field's own type. */

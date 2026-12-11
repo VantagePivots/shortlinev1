@@ -1,4 +1,5 @@
-import type { FieldDef, TableDef } from '@tabulary/shared';
+import type { AutoNumberConfig, FieldDef, TableDef } from '@tabulary/shared';
+import { readAutoNumberConfig } from '@tabulary/shared/autonumber';
 import { printFormula, readFormulaConfig } from '@tabulary/shared/formula';
 import type { Db as Queryable } from '../db.js';
 import { fieldColumns, isUuid, toFieldDef, type FieldRow } from '../lib/common.js';
@@ -24,6 +25,26 @@ export function withFormulaText(table: TableDef): TableDef {
   return { ...table, fields };
 }
 
+/**
+ * The table with each Automatic number's counter read into its settings: `next` is the number the next record gets. A
+ * field whose settings fail the check gets none, as a damaged formula does. Nothing is read when there is no such field.
+ */
+export async function withCounters(q: Queryable, tables: readonly TableDef[]): Promise<Map<string, TableDef>> {
+  const ids = tables.flatMap((t) => t.fields.filter((f) => f.type === 'autonumber').map((f) => f.id));
+  if (ids.length === 0) return new Map(tables.map((t) => [t.id, t]));
+  const { rows } = await q.query<{ field_id: string; next: string }>(
+    'select field_id, next::text as next from core.field_counters where field_id = any($1::uuid[])', [ids]);
+  const next = new Map(rows.map((r) => [r.field_id, Number(r.next)]));
+  return new Map(tables.map((t) => [t.id, {
+    ...t,
+    fields: t.fields.map((f): FieldDef => {
+      if (f.type !== 'autonumber') return f;
+      const config = readAutoNumberConfig({ type: f.type, config: f.config && { ...f.config, next: next.get(f.id) ?? 1 } as AutoNumberConfig });
+      return { ...f, config };
+    }),
+  }]));
+}
+
 const TABLE_COLUMNS = 'id, app_id, name, label_field_id';
 
 /** Loads a table with its fields ordered by position. Null for a malformed or unknown id. */
@@ -37,7 +58,8 @@ export async function getTable(pool: Queryable, tableId: string): Promise<TableD
     [tableId],
   );
   const fields: FieldDef[] = f.rows.map(toFieldDef);
-  return withFormulaText({ id: row.id, appId: row.app_id, name: row.name, labelFieldId: row.label_field_id, fields });
+  const table = withFormulaText({ id: row.id, appId: row.app_id, name: row.name, labelFieldId: row.label_field_id, fields });
+  return (await withCounters(pool, [table])).get(table.id)!;
 }
 
 /** Loads several tables with their fields: one query for the tables, one for the fields. Malformed or unknown ids are left out. */
@@ -52,5 +74,5 @@ export async function getTables(q: Queryable, ids: string[]): Promise<Map<string
   for (const r of t.rows) out.set(r.id, { id: r.id, appId: r.app_id, name: r.name, labelFieldId: r.label_field_id, fields: [] });
   for (const r of f.rows) out.get(r.table_id)?.fields.push(toFieldDef(r));
   for (const [id, table] of out) out.set(id, withFormulaText(table));
-  return out;
+  return withCounters(q, [...out.values()]);
 }
