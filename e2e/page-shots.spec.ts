@@ -14,7 +14,7 @@ test('the daily pages and Build at a desk', async ({ page, request }, info) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1440, height: 900 });
   await signUp(page, request, info, 'Example Farm');
-  await newApp(page, info, 'Load sheets', 'Shop');
+  await newApp(page, info, 'Shop', 'Load sheets');
   const rail = page.getByRole('navigation', { name: 'This app' });
   await expect(rail).toBeVisible();
   await shot(page, 'app');
@@ -36,7 +36,7 @@ test('the app\'s page and Build on a phone', async ({ page, request }, info) => 
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 360, height: 740 });
   await signUp(page, request, info, 'Example Farm');
-  await newApp(page, info, 'Load sheets', 'Shop');
+  await newApp(page, info, 'Shop', 'Load sheets');
   await expect(page.getByRole('heading', { level: 1, name: 'Shop' })).toBeVisible();
   await shot(page, 'app-360');
   await page.getByRole('main').getByRole('link', { name: 'Build', exact: true }).click();
