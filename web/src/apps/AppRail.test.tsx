@@ -1,4 +1,5 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { QueryClient } from '@tanstack/react-query';
 import type { AppDef, AppFormSummary, AutomationSummary, TableDef } from '@tabulary/shared';
 import { App } from '../App';
@@ -15,6 +16,7 @@ function desk(matches: boolean) {
     matches: matches && query === '(min-width: 1024px)', media: query, addEventListener: () => {}, removeEventListener: () => {},
   })) as unknown as typeof window.matchMedia;
 }
+beforeEach(() => window.localStorage.clear());
 afterEach(() => {
   window.matchMedia = original;
 });
@@ -221,5 +223,146 @@ describe('pages that take their app from what they loaded', () => {
     nav = await rail();
     await within(nav).findByRole('link', { name: 'Open orders' });
     expect(marked(nav)).toEqual(['Roles']);
+  });
+});
+
+describe('collapsing', () => {
+  const toggle = (nav: HTMLElement, name: string) => within(nav).getByRole('button', { name });
+
+  test('the menu button is open by default, names its action, and controls the rail body', async () => {
+    desk(true);
+    mockApi(base);
+    renderApp(<App />, '/apps/app1');
+    const nav = await rail();
+    await within(nav).findByRole('link', { name: 'Add net weight' });
+    const button = toggle(nav, 'Collapse the menu');
+    expect(button).toHaveAttribute('aria-expanded', 'true');
+    expect(document.getElementById(button.getAttribute('aria-controls')!)).not.toBeNull();
+  });
+
+  test('collapsing shows the open button, the app tile and one button for each group, and is remembered', async () => {
+    desk(true);
+    mockApi(base);
+    const user = userEvent.setup();
+    renderApp(<App />, '/apps/app1');
+    const nav = await rail();
+    await within(nav).findByRole('link', { name: 'Add net weight' });
+    await user.click(toggle(nav, 'Collapse the menu'));
+    expect(window.localStorage.getItem('tabulary.rail')).toBe('closed');
+    expect(nav).toHaveAttribute('data-rail', 'closed');
+    const open = toggle(nav, 'Open the menu');
+    expect(open).toHaveAttribute('aria-expanded', 'false');
+    const tile = within(nav).getByRole('link', { name: 'Shop' });
+    expect(tile).toHaveAttribute('href', '/apps/app1');
+    expect(tile).toHaveAttribute('title', 'Shop');
+    expect(tile).toHaveTextContent('S');
+    expect(within(nav).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Open the menu', 'Tables', 'Forms', 'Reports', 'Automations']);
+    expect(within(nav).queryByRole('link', { name: 'Open orders' })).not.toBeInTheDocument();
+    await user.click(open);
+    expect(window.localStorage.getItem('tabulary.rail')).toBe('open');
+    expect(within(nav).getByRole('link', { name: 'Open orders' })).toBeInTheDocument();
+  });
+
+  test('a stored choice of closed starts the rail collapsed; a failing store leaves it open', async () => {
+    desk(true);
+    mockApi(base);
+    window.localStorage.setItem('tabulary.rail', 'closed');
+    const first = renderApp(<App />, '/apps/app1');
+    expect((await rail())).toHaveAttribute('data-rail', 'closed');
+    first.unmount();
+    const spy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked'); });
+    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked'); });
+    try {
+      renderApp(<App />, '/apps/app1');
+      const nav = await rail();
+      expect(nav).toHaveAttribute('data-rail', 'open');
+      await within(nav).findByRole('link', { name: 'Add net weight' });
+      await userEvent.setup().click(toggle(nav, 'Collapse the menu'));
+      expect(nav).toHaveAttribute('data-rail', 'closed');
+    } finally {
+      spy.mockRestore();
+      set.mockRestore();
+    }
+  });
+
+  test('a group button opens its links as a pop-out; only one is open; Escape closes and returns focus', async () => {
+    desk(true);
+    window.localStorage.setItem('tabulary.rail', 'closed');
+    mockApi(base);
+    const user = userEvent.setup();
+    renderApp(<App />, '/apps/app1');
+    const nav = await rail();
+    const reportsButton = await within(nav).findByRole('button', { name: 'Reports' });
+    expect(reportsButton).toHaveAttribute('aria-expanded', 'false');
+    await user.click(reportsButton);
+    expect(reportsButton).toHaveAttribute('aria-expanded', 'true');
+    const list = within(nav).getByRole('list', { name: 'Reports' });
+    expect(within(list).getAllByRole('link').map((a) => a.textContent)).toEqual(['Loads by unit', 'Open orders']);
+    await user.click(within(nav).getByRole('button', { name: 'Tables' }));
+    expect(reportsButton).toHaveAttribute('aria-expanded', 'false');
+    expect(within(nav).queryByRole('list', { name: 'Reports' })).not.toBeInTheDocument();
+    expect(within(nav).getByRole('list', { name: 'Tables' })).toBeInTheDocument();
+    await user.click(reportsButton);
+    await user.keyboard('{Escape}');
+    expect(reportsButton).toHaveAttribute('aria-expanded', 'false');
+    expect(reportsButton).toHaveFocus();
+  });
+
+  test('Escape from inside the pop-out returns focus to its button; a click outside and a focus outside close it', async () => {
+    desk(true);
+    window.localStorage.setItem('tabulary.rail', 'closed');
+    mockApi(base);
+    const user = userEvent.setup();
+    renderApp(<App />, '/apps/app1');
+    const nav = await rail();
+    const button = await within(nav).findByRole('button', { name: 'Forms' });
+    await user.click(button);
+    act(() => within(nav).getByRole('link', { name: 'Load entry' }).focus());
+    await user.keyboard('{Escape}');
+    expect(button).toHaveFocus();
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+    await user.click(button);
+    await user.click(document.body);
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+    await user.click(button);
+    act(() => within(nav).getByRole('button', { name: 'Open the menu' }).focus());
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  test('following a link in the pop-out goes there and closes it', async () => {
+    desk(true);
+    window.localStorage.setItem('tabulary.rail', 'closed');
+    mockApi(base);
+    const user = userEvent.setup();
+    renderApp(<App />, '/apps/app1');
+    const nav = await rail();
+    await user.click(await within(nav).findByRole('button', { name: 'Reports' }));
+    await user.click(within(nav).getByRole('link', { name: 'Loads by unit' }));
+    const after = await rail();
+    await waitFor(() => expect(within(after).getByRole('button', { name: 'Reports' })).toHaveAttribute('data-here', 'true'));
+    expect(within(after).queryByRole('list', { name: 'Reports' })).not.toBeInTheDocument();
+    expect(after).toHaveAttribute('data-rail', 'closed');
+  });
+
+  test('the button of the group that holds the current page is marked', async () => {
+    desk(true);
+    window.localStorage.setItem('tabulary.rail', 'closed');
+    mockApi(base);
+    renderApp(<App />, '/reports/rp1');
+    const nav = await rail();
+    const reports = await within(nav).findByRole('button', { name: 'Reports' });
+    await waitFor(() => expect(reports).toHaveAttribute('data-here', 'true'));
+    expect(within(nav).getByRole('button', { name: 'Tables' })).not.toHaveAttribute('data-here');
+  });
+
+  test('group titles are labels, not links, and stand in the same markup as before', async () => {
+    desk(true);
+    mockApi(base);
+    renderApp(<App />, '/apps/app1');
+    const nav = await rail();
+    await within(nav).findByRole('link', { name: 'Add net weight' });
+    expect(within(nav).queryByRole('link', { name: 'Tables' })).not.toBeInTheDocument();
+    expect(within(nav).getByRole('list', { name: 'Tables' })).toBeInTheDocument();
+    expect(nav.querySelectorAll('.rail-group svg')).toHaveLength(4);
   });
 });
