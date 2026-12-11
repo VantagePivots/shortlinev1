@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { crc32, deflateSync, inflateRawSync } from 'node:zlib';
 import pg from 'pg';
 import { letThrough } from './guard.ts';
-import { PASSWORD, appRail, expectNoSidewaysScroll, expectTall, inMain, isPhone, tapMin, newApp, pick, press, shot, signUp } from './steps.ts';
+import { PASSWORD, appRail, editFields, openBuild, expectNoSidewaysScroll, editFromBuild, expectTall, inMain, startNew, toAppPage, isPhone, tapMin, newApp, pick, press, shot, signUp } from './steps.ts';
 import { csvFile, lastYearsLoads, workbookFile } from './sheets.ts';
 import { databaseUrls } from './urls.ts';
 
@@ -50,14 +50,22 @@ async function signUpAndOpenShop(page: Page, request: APIRequestContext, info: T
   return email;
 }
 
-/** Creates a table from the app page and opens it. */
+/** Creates a table on the Build page, reached from the app page, and opens it with its fields open for design. */
 async function newTable(page: Page, info: TestInfo, name: string) {
+  await openBuild(page);
   await page.getByRole('button', { name: 'New table' }).click();
   await page.getByLabel('Table name').fill(name);
   await page.getByRole('button', { name: 'Create' }).click();
-  await inMain(page).getByRole('link', { name, exact: true }).click();
+  await editFields(page, name);
   await expect(page.getByRole('button', { name: `Rename table ${name}` })).toBeVisible();
   await expectNoSidewaysScroll(page, info);
+}
+
+/** From a table's page, opens the table's fields for design by way of Build. */
+async function openFields(page: Page, table: string) {
+  await expect(page.getByRole('heading', { level: 1, name: table })).toBeVisible();
+  await openBuild(page);
+  await editFields(page, table);
 }
 
 /** A day as `YYYY-MM-DD`, the given number of days from today. */
@@ -90,7 +98,7 @@ test('sign up, build the Equipment table, add and edit a record', async ({ page,
   await signUpAndOpenShop(page, request, info);
 
   // New table "Equipment".
-  await expect(page.getByRole('button', { name: 'Rename app Shop' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Shop' })).toBeVisible();
   await expectNoSidewaysScroll(page, info);
   await newTable(page, info, 'Equipment');
 
@@ -113,7 +121,7 @@ test('sign up, build the Equipment table, add and edit a record', async ({ page,
   await expectNoSidewaysScroll(page, info);
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page).toHaveURL(/\/tables\/[^/]+$/);
-  await expect(page.getByRole('button', { name: 'Rename table Equipment' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Equipment' })).toBeVisible();
   await expect(page.getByText('JD 8245R').or(page.getByLabel('Name for record 1'))).toBeVisible();
   await expectNoSidewaysScroll(page, info);
 
@@ -132,7 +140,7 @@ test('sign up, build the Equipment table, add and edit a record', async ({ page,
     await expect(page.getByRole('heading', { name: 'Record' })).toBeVisible();
     await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Kubota M7');
     await page.goBack();
-    await expect(page.getByRole('button', { name: 'Rename table Equipment' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Equipment' })).toBeVisible();
   }
 
   // Open the first record and change the year.
@@ -193,14 +201,13 @@ test('equipment and work orders: link, lookup, rollups and the linked list', asy
   await newTable(page, info, 'Equipment');
   await addField(page, info, { name: 'Name', kind: 'Text', required: true });
   await addField(page, info, { name: 'Serial number', kind: 'Text' });
-  await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
   await newTable(page, info, 'Work Orders');
   await addField(page, info, { name: 'Title', kind: 'Text', required: true });
   await addField(page, info, { name: 'Cost', kind: 'Number' });
   await addField(page, info, { name: 'Equipment', kind: 'Link to another table', selects: { 'Table to link to': 'Equipment' } });
   await addField(page, info, { name: 'Serial number', kind: 'Lookup', selects: { 'Link field': 'Equipment', 'Field to show': 'Serial number' } });
-  await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
-  await inMain(page).getByRole('link', { name: 'Equipment', exact: true }).click();
+  await openBuild(page);
+  await editFields(page, 'Equipment');
   const rollup = { 'Table that links here': 'Work Orders', 'Link field': 'Equipment' };
   await addField(page, info, { name: 'Work orders', kind: 'Rollup', selects: { ...rollup, Function: 'Count' } });
 
@@ -237,6 +244,7 @@ test('equipment and work orders: link, lookup, rollups and the linked list', asy
 
   // A rollup added once the work orders exist shows its value straight away, in the grid and on the machine's page.
   await inMain(page).getByRole('link', { name: 'Back to Equipment' }).click();
+  await openFields(page, 'Equipment');
   await addField(page, info, { name: 'Total cost', kind: 'Rollup', selects: { ...rollup, Function: 'Sum', 'Field to total': 'Cost' } });
   await expect(page.getByRole('row').nth(1).getByRole('cell', { name: '1550.5', exact: true })).toBeVisible();
   await openRecord(page, info, 1);
@@ -262,7 +270,7 @@ test('equipment and work orders: link, lookup, rollups and the linked list', asy
   await page.goto('/apps');
   await inMain(page).getByRole('link', { name: 'Shop', exact: true }).click();
   await inMain(page).getByRole('link', { name: 'Work Orders', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Rename table Work Orders' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Work Orders' })).toBeVisible();
   await page.getByRole('button', { name: 'New record' }).click();
   await page.getByLabel('Title', { exact: true }).fill('Grease');
 
@@ -280,14 +288,14 @@ test('equipment and work orders: link, lookup, rollups and the linked list', asy
   await expect(page.getByRole('group', { name: 'Equipment' }).getByRole('link', { name: 'JD 8245R' })).toBeVisible();
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page).toHaveURL(/\/tables\/[^/]+$/);
-  await expect(page.getByRole('button', { name: 'Rename table Work Orders' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Work Orders' })).toBeVisible();
 
   // A fourth work order with no machine, so the grid has a row whose link is empty.
   await page.getByRole('button', { name: 'New record' }).click();
   await page.getByLabel('Title', { exact: true }).fill('Oil change');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page).toHaveURL(/\/tables\/[^/]+$/);
-  await expect(page.getByRole('button', { name: 'Rename table Work Orders' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Work Orders' })).toBeVisible();
 
   if (isPhone(info)) {
     // The grid is read-only on a phone: the link shows as text in the row.
@@ -345,7 +353,6 @@ test('loads named by their ticket: choosing the field records are named by', asy
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page).toHaveURL(/\/tables\/[^/]+$/);
   }
-  await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
   await newTable(page, info, 'Deliveries');
   await addField(page, info, { name: 'Note', kind: 'Text' });
   await addField(page, info, { name: 'Load', kind: 'Link to another table', selects: { 'Table to link to': 'Loads' } });
@@ -363,7 +370,8 @@ test('loads named by their ticket: choosing the field records are named by', asy
   await page.goto('/apps');
   await inMain(page).getByRole('link', { name: 'Shop', exact: true }).click();
   await inMain(page).getByRole('link', { name: 'Loads', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Rename table Loads' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Loads' })).toBeVisible();
+  await openFields(page, 'Loads');
   await page.getByRole('button', { name: 'Field options for Ticket' }).click();
   const menu = page.getByRole('dialog', { name: 'Field options for Ticket' });
   await expectNoSidewaysScroll(page, info);
@@ -385,9 +393,9 @@ test('loads named by their ticket: choosing the field records are named by', asy
   }
 
   // A new delivery now picks its load by ticket.
-  await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
+  await toAppPage(page);
   await inMain(page).getByRole('link', { name: 'Deliveries', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Rename table Deliveries' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Deliveries' })).toBeVisible();
   await page.getByRole('button', { name: 'New record' }).click();
   const search = page.getByLabel('Search for Load');
   await search.click();
@@ -435,7 +443,8 @@ test('formulas: service due dates, work order totals, and loads named by date an
   await inMain(page).getByRole('link', { name: 'Back to Equipment' }).click();
 
   // (d) A change that would break what depends on it is refused, naming the field, under the box.
-  await expect(page.getByRole('button', { name: 'Rename table Equipment' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Equipment' })).toBeVisible();
+  await openFields(page, 'Equipment');
   await page.getByRole('button', { name: 'Field options for Service due' }).click();
   await page.getByRole('dialog', { name: 'Field options for Service due' }).getByRole('button', { name: 'Edit formula' }).click();
   const edit = page.getByRole('dialog', { name: 'Edit formula for Service due' });
@@ -464,7 +473,7 @@ test('formulas: service due dates, work order totals, and loads named by date an
   await expect(page.getByLabel('Service due', { exact: true })).toHaveText(addDays(longAgo, 180));
   await expect(page.getByLabel('Overdue', { exact: true })).toHaveText('Yes');
   await inMain(page).getByRole('link', { name: 'Back to Equipment' }).click();
-  await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
+  await toAppPage(page);
 
   // Work Orders: the total, written partly by typing and partly by tapping a field; a mistake shows where it is.
   await newTable(page, info, 'Work Orders');
@@ -528,9 +537,8 @@ test('formulas: service due dates, work order totals, and loads named by date an
   await expect(dialog).toBeHidden();
 
   // Equipment totals its work orders' formula.
-  await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
-  await inMain(page).getByRole('link', { name: 'Equipment', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Rename table Equipment' })).toBeVisible();
+  await openBuild(page);
+  await editFields(page, 'Equipment');
   await addField(page, info, { name: 'Total spent', kind: 'Rollup',
     selects: { 'Table that links here': 'Work Orders', 'Link field': 'Machine', Function: 'Sum', 'Field to total': 'Total' } });
   await openRecord(page, info, 1);
@@ -604,6 +612,7 @@ test('formulas: service due dates, work order totals, and loads named by date an
 
   // Changing the net weight formula changes the value on the record page.
   await inMain(page).getByRole('link', { name: 'Back to Loads' }).click();
+  await openFields(page, 'Loads');
   await page.getByRole('button', { name: 'Field options for Net weight' }).click();
   await page.getByRole('dialog', { name: 'Field options for Net weight' }).getByRole('button', { name: 'Edit formula' }).click();
   const netEdit = page.getByRole('dialog', { name: 'Edit formula for Net weight' });
@@ -616,7 +625,6 @@ test('formulas: service due dates, work order totals, and loads named by date an
 
   // A delivery picks its load by the formula's text, and links show it.
   await inMain(page).getByRole('link', { name: 'Back to Loads' }).click();
-  await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
   await newTable(page, info, 'Deliveries');
   await addField(page, info, { name: 'Note', kind: 'Text' });
   await addField(page, info, { name: 'Load', kind: 'Link to another table', selects: { 'Table to link to': 'Loads' } });
@@ -655,10 +663,10 @@ test('forms: a load entry form filled on a phone, with the farm unit and truck k
   await field(loads, { name: 'Net weight', type: 'formula', config: { expression: '[Gross] - [Tare]' } });
   await field(loads, { name: 'Notes', type: 'text' });
   await page.goto(`/tables/${loads}`);
-  await expect(page.getByRole('button', { name: 'Rename table Loads' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Loads' })).toBeVisible();
 
   // The Load entry form: Farm unit, Truck, Ticket, Gross (required), Tare; Date today and not shown; unit and truck kept.
-  await page.getByRole('region', { name: 'Forms' }).getByRole('link', { name: 'New form' }).click();
+  await startNew(page, 'form', 'Loads');
   await page.getByLabel('Form name').fill('Load entry');
   const line = (name: string) => page.getByRole('group', { name, exact: true });
   await line('Notes').getByLabel('On the form').selectOption({ label: 'Not on the form' });
@@ -674,11 +682,11 @@ test('forms: a load entry form filled on a phone, with the farm unit and truck k
   await expectNoSidewaysScroll(page, info);
   await shot(page, info, 'form-designer');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Rename table Loads' })).toBeVisible();
-  await expect(page.getByRole('region', { name: 'Forms' }).getByRole('link', { name: 'Fill in Load entry' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Build' })).toBeVisible();
+  await expect(inMain(page).getByRole('link', { name: 'Edit Load entry' })).toBeVisible();
 
   // A driver's first tap is the form, from the app page.
-  await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
+  await toAppPage(page);
   await expectNoSidewaysScroll(page, info);
   await shot(page, info, 'app-forms');
   await press(info, inMain(page).getByRole('link', { name: 'Fill in Load entry' }));
@@ -721,7 +729,7 @@ test('forms: a load entry form filled on a phone, with the farm unit and truck k
   await tare.fill('20000');
 
   // Leaving now asks first; Stay keeps the entry.
-  await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
+  await toAppPage(page);
   const ask = page.getByRole('alertdialog', { name: 'Leave this form? What you typed or added will be lost.' });
   await expect(ask).toBeVisible();
   await ask.getByRole('button', { name: 'Stay' }).click();
@@ -739,7 +747,7 @@ test('forms: a load entry form filled on a phone, with the farm unit and truck k
   await expect(page.getByRole('heading', { name: 'Load entry' })).toBeVisible();
   await expect(ticket).toHaveValue('');
   await page.goBack();
-  await expect(page.getByRole('button', { name: 'Rename app Shop' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Shop' })).toBeVisible();
 
   // Both loads have today's date in the account's zone (the browser's, taken at sign-up), the unit and the truck.
   await inMain(page).getByRole('link', { name: 'Loads', exact: true }).click();
@@ -752,14 +760,14 @@ test('forms: a load entry form filled on a phone, with the farm unit and truck k
   }
 
   // The form is changed: Tare taken off it and the form renamed Quick load.
-  await page.getByRole('region', { name: 'Forms' }).getByRole('link', { name: 'Edit Load entry' }).click();
+  await editFromBuild(page, 'Load entry');
   await expect(page.getByRole('heading', { name: 'Edit Load entry' })).toBeVisible();
   await line('Tare').getByLabel('On the form').selectOption({ label: 'Not on the form' });
   await page.getByLabel('Form name').fill('Quick load');
   await expectNoSidewaysScroll(page, info);
   await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Rename table Loads' })).toBeVisible();
-  await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Build' })).toBeVisible();
+  await toAppPage(page);
   await expect(inMain(page).getByRole('link', { name: 'Fill in Load entry' })).toHaveCount(0);
   await press(info, inMain(page).getByRole('link', { name: 'Fill in Quick load' }));
   await expect(page.getByRole('heading', { name: 'Quick load' })).toBeVisible();
@@ -843,7 +851,7 @@ test('a failed save on a phone: the message is on the screen, what was typed sta
     await route.fulfill({ status: 503, contentType: 'application/json',
       body: JSON.stringify({ error: { code: 'busy', message: 'Someone else is changing this app. Try again.' } }) });
   });
-  await page.getByRole('region', { name: 'Forms' }).getByRole('link', { name: 'New form' }).click();
+  await startNew(page, 'form', 'Scale tickets');
   await page.getByLabel('Form name').fill('Tickets');
   await press(info, page.getByRole('button', { name: 'Save', exact: true }));
   const designBusy = page.getByRole('alert').filter({ hasText: 'Not saved. Someone else is changing this app. Try again.' });
@@ -858,7 +866,8 @@ test('a failed save on a phone: the message is on the screen, what was typed sta
   expect(covered).toBe(false);
   await shot(page, info, 'designer-busy');
   await press(info, designBusy.getByRole('button', { name: 'Try again' }));
-  await expect(page.getByRole('region', { name: 'Forms' }).getByRole('link', { name: 'Fill in Tickets' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Build' })).toBeVisible();
+  await expect(inMain(page).getByRole('link', { name: 'Edit Tickets', exact: true })).toBeVisible();
 });
 
 /** A PNG of one flat colour, made here so no picture file is kept in the repository. */
@@ -923,7 +932,7 @@ test('attachments: a scale ticket photo on a load form, and photos and a PDF on 
     await page.getByLabel('Name', { exact: true }).fill(name);
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page).toHaveURL(/\/tables\/[^/]+$/);
-    await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
+    await toAppPage(page);
   }
 
   // Loads with a Scale ticket attachment field, and a Load entry form that requires it.
@@ -933,7 +942,7 @@ test('attachments: a scale ticket photo on a load form, and photos and a PDF on 
   await addField(page, info, { name: 'Truck', kind: 'Link to another table', selects: { 'Table to link to': 'Trucks' } });
   await addField(page, info, { name: 'Gross', kind: 'Number' });
   await addField(page, info, { name: 'Scale ticket', kind: 'Attachment' });
-  await page.getByRole('region', { name: 'Forms' }).getByRole('link', { name: 'New form' }).click();
+  await startNew(page, 'form', 'Loads');
   await page.getByLabel('Form name').fill('Load entry');
   const line = (name: string) => page.getByRole('group', { name, exact: true });
   await expect(line('Scale ticket').getByLabel('On the form').locator('option')).toHaveText(['Shown', 'Not on the form']);
@@ -941,10 +950,10 @@ test('attachments: a scale ticket photo on a load form, and photos and a PDF on 
   await line('Scale ticket').getByLabel('Required', { exact: true }).check();
   await expectNoSidewaysScroll(page, info);
   await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Rename table Loads' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Build' })).toBeVisible();
 
   // The driver opens the form from the app page and fills in the load.
-  await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
+  await toAppPage(page);
   await press(info, inMain(page).getByRole('link', { name: 'Fill in Load entry' }));
   await expect(page.getByRole('heading', { name: 'Load entry' })).toBeVisible();
   await page.getByLabel('Search for Farm unit').fill('North');
@@ -1007,7 +1016,7 @@ test('attachments: a scale ticket photo on a load form, and photos and a PDF on 
   await expect(page.getByText('Saved', { exact: true })).toBeVisible();
 
   // The next person finds the load in the table and opens it: the photo is there, upright and shrunk to 2400 px.
-  await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
+  await toAppPage(page);
   await inMain(page).getByRole('link', { name: 'Loads', exact: true }).click();
   if (isPhone(info)) await expect(page.getByRole('row').nth(1)).toContainText('1 file');
   else await expect(inMain(page).getByRole('link', { name: 'Scale ticket for record 1: 1 file' })).toBeVisible();
@@ -1048,7 +1057,6 @@ test('attachments: a scale ticket photo on a load form, and photos and a PDF on 
   expect((await page.request.get(photoPath)).status()).toBe(404);
 
   // Work Orders with Photos: two pictures and a PDF, added on the record page.
-  await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
   await newTable(page, info, 'Work Orders');
   await addField(page, info, { name: 'Title', kind: 'Text' });
   await addField(page, info, { name: 'Photos', kind: 'Attachment' });
@@ -1089,6 +1097,7 @@ test('attachments: a scale ticket photo on a load form, and photos and a PDF on 
   await expect(filesCell.locator('.file-thumb')).toHaveCount(2);
 
   // Deleting the field would take the three files with it, and says so; it is left alone.
+  await openFields(page, 'Work Orders');
   await page.getByRole('button', { name: 'Field options for Photos' }).click();
   await page.getByRole('dialog', { name: 'Field options for Photos' }).getByRole('button', { name: 'Delete field' }).click();
   const question = page.getByRole('alertdialog');
@@ -1147,7 +1156,6 @@ test.describe(() => {
       await page.getByRole('button', { name: 'Save', exact: true }).click();
       await expect(page).toHaveURL(/\/tables\/[^/]+$/);
     }
-    await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
     await newTable(page, info, 'Work Orders');
     await addField(page, info, { name: 'Title', kind: 'Text', required: true });
     await addField(page, info, { name: 'Equipment', kind: 'Link to another table', selects: { 'Table to link to': 'Equipment' } });
@@ -1175,7 +1183,7 @@ test.describe(() => {
     }
 
     // The foreman designs Open work orders by machine.
-    await page.getByRole('region', { name: 'Reports' }).getByRole('link', { name: 'New report' }).click();
+    await startNew(page, 'report', 'Work Orders');
     await expect(page.getByRole('heading', { level: 1, name: 'New report' })).toBeVisible();
     await page.getByLabel('Report name').fill('Open work orders by machine');
     await press(info, page.getByRole('button', { name: 'Add condition' }));
@@ -1228,7 +1236,7 @@ test.describe(() => {
     await shot(page, info, 'report-list');
 
     // A second condition, Due is on or before today, makes it Overdue work orders.
-    await inMain(page).getByRole('link', { name: 'Edit report' }).click();
+    await inMain(page).getByRole('link', { name: 'Edit this report' }).click();
     await page.getByLabel('Report name').fill('Overdue work orders');
     await press(info, page.getByRole('button', { name: 'Add condition' }));
     const c2 = page.getByRole('group', { name: 'Condition 2' });
@@ -1242,7 +1250,7 @@ test.describe(() => {
 
     // On the app page the report opens from its card, and a record opens from the report.
     await inMain(page).getByRole('link', { name: 'Back to Work Orders' }).click();
-    await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
+    await toAppPage(page);
     await press(info, inMain(page).getByRole('link', { name: 'Open Overdue work orders' }));
     await expect(page.getByRole('heading', { level: 1, name: 'Overdue work orders' })).toBeVisible();
     await press(info, inMain(page).getByRole('link', { name: 'Open Seat cushion' }));
@@ -1263,6 +1271,7 @@ test.describe(() => {
     // A field the report groups by can't be deleted, and the refusal names the report.
     await page.goBack();
     await inMain(page).getByRole('link', { name: 'Back to Work Orders' }).click();
+    await openFields(page, 'Work Orders');
     await page.getByRole('button', { name: 'Field options for Equipment' }).click();
     await page.getByRole('dialog', { name: 'Field options for Equipment' }).getByRole('button', { name: 'Delete field' }).click();
     await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click();
@@ -1286,7 +1295,6 @@ test.describe(() => {
       await page.getByRole('button', { name: 'Save', exact: true }).click();
       await expect(page).toHaveURL(/\/tables\/[^/]+$/);
     }
-    await inMain(page).getByRole('link', { name: 'Back to tables' }).click();
     await newTable(page, info, 'Loads');
     await addField(page, info, { name: 'Ticket', kind: 'Text' });
     await addField(page, info, { name: 'Farm unit', kind: 'Link to another table', selects: { 'Table to link to': 'Farm Units' } });
@@ -1305,7 +1313,7 @@ test.describe(() => {
       await page.getByRole('button', { name: 'Save', exact: true }).click();
       await expect(page).toHaveURL(/\/tables\/[^/]+$/);
     }
-    await page.getByRole('region', { name: 'Reports' }).getByRole('link', { name: 'New report' }).click();
+    await startNew(page, 'report', 'Loads');
     await page.getByLabel('Report name').fill('Loads this month by farm unit');
     await page.getByLabel('Kind').selectOption({ label: 'Summary' });
     await press(info, page.getByRole('button', { name: 'Add condition' }));
@@ -1595,8 +1603,10 @@ test.describe(() => {
     await api(page, 'PATCH', `/api/reports/${made.reports.byUnit}`, { ...made.byUnitBody, chart: { type: 'bar', value: 1 }, version: 1 });
     await page.reload();
 
-    // Nothing is chosen yet: one line invites choosing.
-    await expect(page.getByText('Choose reports to show here.')).toBeVisible();
+    // Nothing is chosen yet: the app page has no tiles, and choosing is done from Build.
+    await expect(page.getByRole('article')).toHaveCount(0);
+    await expect(inMain(page).getByRole('link', { name: 'Choose reports' })).toHaveCount(0);
+    await openBuild(page);
     await press(info, inMain(page).getByRole('link', { name: 'Choose reports' }));
     await expect(page.getByRole('heading', { level: 1, name: 'Choose reports' })).toBeVisible();
     const tick = (name: string) => page.getByRole('group', { name, exact: true }).getByLabel('Show on home page', { exact: true });
@@ -1613,9 +1623,11 @@ test.describe(() => {
     await expectNoSidewaysScroll(page, info);
     await shot(page, info, 'home-choose');
     await press(info, page.getByRole('button', { name: 'Save', exact: true }));
+    await expect(page.getByRole('heading', { level: 1, name: 'Build' })).toBeFocused();
+    await toAppPage(page);
 
     // The home page: four tiles in the order chosen.
-    await expect(page.getByRole('button', { name: 'Rename app Shop' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Shop' })).toBeVisible();
     const tiles = page.getByRole('article');
     await expect(tiles).toHaveCount(4);
     await expect(tiles.getByRole('heading', { level: 3 })).toHaveText(['Overdue work orders', 'Loads this month by farm unit', 'Loads by month', 'Open work orders by status']);
@@ -1716,7 +1728,7 @@ test.describe(() => {
     await press(info, page.getByRole('button', { name: 'Print', exact: true }));
     expect(await page.evaluate(() => (window as unknown as { printed: number }).printed)).toBe(1);
     await page.emulateMedia({ media: 'print' });
-    for (const gone of [page.locator('.topbar'), inMain(page).getByRole('link', { name: 'Edit report' }), exportGroup, page.getByRole('button', { name: 'Print', exact: true }), inMain(page).getByRole('link', { name: 'Back to Loads' })]) {
+    for (const gone of [page.locator('.topbar'), inMain(page).getByRole('link', { name: 'Edit this report' }), exportGroup, page.getByRole('button', { name: 'Print', exact: true }), inMain(page).getByRole('link', { name: 'Back to Loads' })]) {
       await expect(gone).toBeHidden();
     }
     await expect(chart).toBeVisible();
@@ -1903,7 +1915,7 @@ test('a person field: work orders assigned from the grid and the record page, an
     await picker.selectOption({ label: me.name });
     await expectNoSidewaysScroll(page, info);
     await press(info, page.getByRole('button', { name: 'Save', exact: true }));
-    await expect(page.getByRole('button', { name: 'Rename table Work Orders' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Work Orders' })).toBeVisible();
     await expect(page.getByRole('row').nth(1)).toContainText(me.name);
   } else {
     // On a desktop the grid's own cell is the same list, and a pick there is saved at once.
@@ -2052,6 +2064,35 @@ async function expectTwoRowBanner(page: Page, info: TestInfo, banner: Locator) {
   await expectNoSidewaysScroll(page, info);
 }
 
+test('a member who may not design sees no Build link on the app page or in the rail, and is given the page-not-found answer at the Build address', async ({ page, request }, info) => {
+  test.setTimeout(120_000);
+  const made = await shopWithPeople(page, request, info);
+  const asOwner = await ownerApi(request, made);
+  const open = { add: false, change: false, delete: false, export: true, fields: {}, records: null };
+  const crew = await asOwner<{ id: string }>('POST', `/api/apps/${made.app}/roles`, { name: 'Viewer', tables: { [made.orders]: open, [made.equipment]: open } });
+  await asOwner('PUT', `/api/apps/${made.app}/members/${made.miguelId}`, { role: crew.id });
+
+  // The owner has the link on the app page, and in the rail at a desk.
+  await page.goto(`/apps/${made.app}`);
+  await expect(inMain(page).getByRole('link', { name: 'Build', exact: true })).toBeVisible();
+  if (!isPhone(info)) await expect(appRail(page).getByRole('link', { name: 'Build', exact: true })).toBeVisible();
+
+  // Miguel does not: not on the app page, not in the rail, and the address of the page is answered as a page that is not there.
+  await signInAs(page, made.miguel);
+  await page.goto(`/apps/${made.app}`);
+  await expect(page.getByRole('heading', { level: 1, name: 'Shop' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Build', exact: true })).toHaveCount(0);
+  if (!isPhone(info)) {
+    await expect(appRail(page)).toBeVisible();
+    await expect(appRail(page).getByRole('link', { name: 'Build', exact: true })).toHaveCount(0);
+    await expect(appRail(page).getByRole('link', { name: 'All apps' })).toBeVisible();
+  }
+  await page.goto(`/apps/${made.app}/build`);
+  await expect(page.getByText("This page doesn't exist or you don't have access to it.")).toBeVisible();
+  await expect(page.getByRole('heading', { level: 2, name: 'Tables' })).toHaveCount(0);
+  await expectNoSidewaysScroll(page, info);
+});
+
 test.describe(() => {
   test.use({ timezoneId: middayZone() });
 
@@ -2062,6 +2103,7 @@ test.describe(() => {
 
     // The owner makes Shop crew: Work Orders opened and changed, Cost hidden, Due read-only, only where Assigned To is me; Equipment opened.
     await page.goto(`/apps/${made.app}`);
+    await openBuild(page);
     await press(info, inMain(page).getByRole('link', { name: 'Roles', exact: true }));
     await expect(page.getByText('No roles yet. People who are not the owner or an App admin need a role to open this app.')).toBeVisible();
     await press(info, inMain(page).getByRole('link', { name: 'New role', exact: true }));
@@ -2117,7 +2159,7 @@ test.describe(() => {
     await press(info, inMain(page).getByRole('link', { name: 'Shop', exact: true }));
     await expect(page.getByRole('heading', { level: 1, name: 'Shop' })).toBeVisible();
     for (const name of ['New table', 'Rename app Shop']) await expect(page.getByRole('button', { name })).toHaveCount(0);
-    for (const name of ['Choose reports', 'Roles', 'People']) await expect(inMain(page).getByRole('link', { name, exact: true })).toHaveCount(0);
+    for (const name of ['Build', 'Choose reports', 'Roles', 'People', 'Start building']) await expect(page.getByRole('link', { name, exact: true })).toHaveCount(0);
     const tile = page.getByRole('article', { name: 'Open work orders by machine' });
     await expect(tile).toContainText('JD 8245R');
     await expect(tile).not.toContainText('Kubota M7');
@@ -2128,7 +2170,7 @@ test.describe(() => {
     // The report: his two, in a group of his machine; no Edit report; nothing of Cost.
     await press(info, tile.getByRole('link', { name: 'Open work orders by machine', exact: true }));
     await expect(page.getByRole('table').getByRole('row')).toHaveText([/Equipment\s*Count/, /JD 8245R\s*2/, /Total\s*2/]);
-    await expect(inMain(page).getByRole('link', { name: 'Edit report' })).toHaveCount(0);
+    await expect(inMain(page).getByRole('link', { name: 'Edit this report' })).toHaveCount(0);
     await expect(page.getByRole('group', { name: 'Export', exact: true })).toBeVisible();
 
     // The list that shows Cost to the office shows him Title, Status and Due of his two.
@@ -2467,7 +2509,7 @@ test.describe(() => {
   });
 });
 
-test('automations: Add net to inventory is designed on the app page, saved, reopened as it was saved, put in order, and stops a field it uses being deleted', async ({ page, request }, info) => {
+test('automations: Add net to inventory is designed from Build, saved, reopened as it was saved, put in order, and stops a field it uses being deleted', async ({ page, request }, info) => {
   test.setTimeout(90_000);
   await signUpAndOpenShop(page, request, info);
   const made = await haulingApp(page);
@@ -2478,7 +2520,8 @@ test('automations: Add net to inventory is designed on the app page, saved, reop
   await api(page, 'POST', `/api/tables/${made.loads}/fields`, { name: longName, type: 'text' });
   await page.reload();
 
-  // The app page ends with its automations: none yet.
+  // Build has the automations: none yet.
+  await openBuild(page);
   const section = page.getByRole('region', { name: 'Automations', exact: true });
   await expect(section.getByText('No automations yet.')).toBeVisible();
   await press(info, section.getByRole('link', { name: 'New automation' }));
@@ -2562,7 +2605,7 @@ test('automations: Add net to inventory is designed on the app page, saved, reop
   await expect(page.getByRole('group', { name: /^(Action 2|Condition 1)$/ })).toHaveCount(0);
   await press(info, page.getByRole('button', { name: 'Save', exact: true }));
 
-  // Back on the app page, with focus on the section's heading, the automation is listed with its table and state.
+  // Back on Build, with focus on the section's heading, the automation is listed with its table and state.
   await expect(page.getByRole('heading', { level: 2, name: 'Automations', exact: true })).toBeFocused();
   const line = section.getByRole('group', { name: 'Add net to inventory, place 1 of 1', exact: true });
   await expect(line).toContainText('Loads. On');
@@ -2586,7 +2629,7 @@ test('automations: Add net to inventory is designed on the app page, saved, reop
   await expect(page.getByRole('group', { name: 'Trigger', exact: true }).getByLabel('Runs when', { exact: true })).toHaveValue('added');
   await expect(page.getByRole('group', { name: /^(Action 2|Condition 1)$/ })).toHaveCount(0);
   await page.getByLabel('Automation name', { exact: true }).fill('Net to inventory');
-  await press(info, inMain(page).getByRole('link', { name: 'Back to the app', exact: true }));
+  await press(info, inMain(page).getByRole('link', { name: 'Back to Build', exact: true }));
   const leave = page.getByRole('alertdialog', { name: 'Leave this page? The changes to this automation will be lost.' });
   await press(info, leave.getByRole('button', { name: 'Stay', exact: true }));
   await press(info, page.getByRole('button', { name: 'Save', exact: true }));
@@ -2605,6 +2648,7 @@ test('automations: Add net to inventory is designed on the app page, saved, reop
 
   // Net is what the automation adds: it can't be deleted while the automation is there, and the refusal names it.
   await page.goto(`/tables/${made.loads}`);
+  await openFields(page, 'Loads');
   await page.getByRole('button', { name: 'Field options for Net', exact: true }).click();
   await page.getByRole('dialog', { name: 'Field options for Net' }).getByRole('button', { name: 'Delete field' }).click();
   await page.getByRole('alertdialog').getByRole('button', { name: 'Delete', exact: true }).click();
@@ -2614,6 +2658,7 @@ test('automations: Add net to inventory is designed on the app page, saved, reop
 
   // Deleted from the app page, with its run log named in the question; the field then goes.
   await page.goto(`/apps/${made.app}`);
+  await openBuild(page);
   await press(info, section.getByRole('button', { name: 'Delete Net to inventory', exact: true }));
   const question = page.getByRole('alertdialog', { name: 'Delete "Net to inventory" and its run log? Runs waiting to run will not run. This can\'t be undone.' });
   await press(info, question.getByRole('button', { name: 'Delete', exact: true }));
@@ -2698,6 +2743,7 @@ test.describe(() => {
     const stray = await api<{ id: string; version: number }>(page, 'POST', `/api/tables/${made.loads}/records`, { values: { [made.f.ticket]: 'T-2', [made.f.gross]: '60000', [made.f.tare]: '30000' } });
     await settle(page, made.app);
     await page.goto(`/apps/${made.app}`);
+    await openBuild(page);
     const section = page.getByRole('region', { name: 'Automations', exact: true });
     await expect(section.getByRole('group', { name: 'Add net to inventory, place 1 of 2', exact: true })).toContainText('Loads. On. Its last run failed.');
     await press(info, section.getByRole('link', { name: 'Run log', exact: true }));
@@ -2867,6 +2913,7 @@ test.describe(() => {
 
     // Reopened, the automation reads as it was designed.
     await page.goto(`/apps/${made.app}`);
+    await openBuild(page);
     await press(info, section.getByRole('link', { name: 'Edit Overdue work orders', exact: true }));
     await expect(trigger.getByLabel('Runs when', { exact: true }).locator('option:checked')).toHaveText('On a schedule');
     await expect(trigger.getByLabel('Time of day', { exact: true })).toHaveValue('06:00');
@@ -2889,7 +2936,8 @@ async function expectTemplateHome(page: Page, info: TestInfo, tiles: string[], t
   await expect(shown).toHaveCount(4);
   await expect(shown.getByRole('heading', { level: 3 })).toHaveText(tiles);
   for (const table of tables) await expect(inMain(page).getByRole('link', { name: table, exact: true })).toBeVisible();
-  await expect(page.getByText('This app came with example records, so its forms and reports have something to show.')).toBeVisible();
+  // The example records are looked after in Build, and the app page says nothing of them.
+  await expect(page.getByText('This app came with example records, so its forms and reports have something to show.')).toHaveCount(0);
   await expect(shown.getByText('Loading report...')).toHaveCount(0);
   await expect(shown.getByRole('alert')).toHaveCount(0);
   await expect(page.getByText('No records match this report.')).toHaveCount(0);
@@ -2921,6 +2969,7 @@ function monthName(n: number): string {
  * heading, and the part is not there when the page is opened again.
  */
 async function removeExamples(page: Page, info: TestInfo, said: string) {
+  await openBuild(page);
   const intro = page.getByText('This app came with example records, so its forms and reports have something to show.');
   if (isPhone(info)) await expectTall(page.getByRole('button', { name: 'Remove the example records' }));
   await press(info, page.getByRole('button', { name: 'Remove the example records' }));
@@ -2940,6 +2989,7 @@ async function removeExamples(page: Page, info: TestInfo, said: string) {
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Remove the example records' })).toHaveCount(0);
   await expect(intro).toHaveCount(0);
+  await toAppPage(page);
 }
 
 test.describe(() => {
@@ -2967,7 +3017,7 @@ test.describe(() => {
 
     // Service due, overdue and cost per machine are worked out on the machine's own page, with its work orders listed.
     await inMain(page).getByRole('link', { name: 'Equipment', exact: true }).click();
-    await expect(page.getByRole('button', { name: 'Rename table Equipment' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Equipment' })).toBeVisible();
     await openRecord(page, info, 1);
     await expect(page.getByLabel('Name', { exact: true })).toHaveValue('JD 8245R');
     await expect(page.getByLabel('Overdue', { exact: true })).toHaveText('Yes');
@@ -3010,7 +3060,7 @@ test.describe(() => {
     await page.goto(app.url);
     await removeExamples(page, info, 'Removed 7 example records. 1 was kept because other records link to it.');
     await inMain(page).getByRole('link', { name: 'Work Orders', exact: true }).click();
-    await expect(page.getByRole('button', { name: 'Rename table Work Orders' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Work Orders' })).toBeVisible();
     // One work order is left, the one typed in (`Hydraulic leak at the rear remote` and the other examples are gone): a phone pins its title as the record's link, a desktop's grid shows it in a text box.
     await expect(page.locator('.grid tbody tr')).toHaveCount(1);
     if (isPhone(info)) await expect(inMain(page).getByRole('link', { name: 'Open record 1' })).toHaveText('Grease the loader pins');
@@ -3222,6 +3272,7 @@ test.describe(() => {
 
     // The same file as a new table: a field for each column, its kind guessed from every value.
     await page.goto(app.url);
+    await openBuild(page);
     await press(info, inMain(page).getByRole('link', { name: 'New table from a file' }));
     await page.getByLabel('File', { exact: true }).setInputFiles(file);
     await press(info, page.getByRole('button', { name: 'Upload', exact: true }));
@@ -3489,6 +3540,7 @@ test.describe(() => {
     const crops = ['Potatoes', 'Sweet corn', 'Wheat'];
     const lines = Array.from({ length: 30 }, (_, i) => [
       String(123 + i).padStart(5, '0'), `10/${(i % 28) + 1}/2025`, crops[i % 3]!, i === 10 ? 'heavy' : (20 + i / 4).toFixed(2), i % 2 ? 'yes' : 'no', i === 3 ? 'Wet, docked at the plant' : '']);
+    await openBuild(page);
     await press(info, inMain(page).getByRole('link', { name: 'New table from a file' }));
     await page.getByLabel('File', { exact: true }).setInputFiles({ name: 'Deliveries 2025.csv', mimeType: 'text/csv', buffer: csvFile(['Ticket', 'Hauled', 'Crop', 'Tons', 'Paid', 'Notes'], lines) });
     await press(info, page.getByRole('button', { name: 'Upload', exact: true }));
@@ -3517,7 +3569,8 @@ test.describe(() => {
     await expect(page.getByText('29 records were added to Deliveries.')).toBeVisible();
 
     await press(info, inMain(page).getByRole('link', { name: 'Open Deliveries' }));
-    await expect(page.getByRole('button', { name: 'Rename table Deliveries' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Deliveries' })).toBeVisible();
+    await openFields(page, 'Deliveries');
     for (const field of ['Ticket', 'Hauled on', 'Crop', 'Tons', 'Paid']) await expect(page.getByRole('button', { name: `Field options for ${field}`, exact: true })).toBeVisible();
     // The renamed field has the name typed, not the column's.
     await expect(page.getByRole('button', { name: 'Field options for Hauled', exact: true })).toHaveCount(0);
@@ -3550,7 +3603,7 @@ test('the cap: a line as it nears, an add refused in a form with nothing lost, r
     await page.getByRole('button', { name: 'New record' }).click();
     await page.getByLabel('Name', { exact: true }).fill(name);
     await page.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect(page.getByRole('button', { name: 'Rename table Machines' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Machines' })).toBeVisible();
   };
   for (const name of ['JD 8245R', 'Kubota M7', 'Case 580']) await addInGrid(name);
   await expect(line).toBeEmpty();
@@ -3565,9 +3618,11 @@ test('the cap: a line as it nears, an add refused in a form with nothing lost, r
   await shot(page, info, 'cap-full-table');
   const tableUrl = page.url();
   // A sixth, through a form of the table: refused in words, and what was typed is still there.
-  await page.getByRole('region', { name: 'Forms' }).getByRole('link', { name: 'New form' }).click();
+  await startNew(page, 'form', 'Machines');
   await page.getByLabel('Form name').fill('Machine entry');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Build' })).toBeVisible();
+  await toAppPage(page);
   await page.getByRole('region', { name: 'Forms' }).getByRole('link', { name: 'Fill in Machine entry' }).click();
   await page.getByLabel('Name', { exact: true }).fill('One too many');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
@@ -3580,11 +3635,11 @@ test('the cap: a line as it nears, an add refused in a form with nothing lost, r
   expect(mail.subject).toBe('Calaway Farms has used all of its records');
   // Everything else still works: a record is deleted, and that makes room at once.
   await page.goto(tableUrl);
-  await expect(page.getByRole('button', { name: 'Rename table Machines' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Machines' })).toBeVisible();
   await openRecord(page, info, 3);
   await page.getByRole('button', { name: 'Delete', exact: true }).click();
   await page.getByRole('alertdialog').getByRole('button', { name: 'Delete', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Rename table Machines' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Machines' })).toBeVisible();
   // The line says there is room again, with no reload.
   await expect(line).toContainText('You have used 4 of your 5 records.');
   await expect(line).not.toContainText('so no more can be added');
@@ -3644,7 +3699,7 @@ test('an automation that would add a record at the cap fails in the run log in w
   await page.getByRole('button', { name: 'New record' }).click();
   await page.getByLabel('Ticket', { exact: true }).fill('T-1');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Rename table Loads' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Loads' })).toBeVisible();
   await settle(page, appId);
   await page.goto(`/apps/${appId}/automations/runs`);
   const entries = page.getByRole('article');
@@ -3962,7 +4017,7 @@ test('a stranger finds the site, signs up with no card, verifies, picks Load she
   await expect(page.getByRole('heading', { name: 'New app' })).toBeVisible();
   await press(info, page.getByRole('radio', { name: 'Load sheets', exact: true }));
   await press(info, page.getByRole('button', { name: 'Create' }));
-  await expect(page.getByRole('button', { name: 'Rename app Loads' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Loads' })).toBeVisible();
   // The template's own entry form: a load is entered and saved.
   await press(info, inMain(page).getByRole('link', { name: 'Fill in Load entry' }));
   await expect(page.getByRole('heading', { name: 'Load entry' })).toBeVisible();
@@ -4164,16 +4219,20 @@ test('at a desk an app has a rail: from one table to another and to a report by 
   await expect(appName).toHaveText('Loads');
   await expect(current).toHaveCount(1);
   await expect(appName).toHaveAttribute('aria-current', 'page');
-  await expect(rail.getByRole('link', { name: 'Roles' })).toBeVisible();
+  // Design is one link, above All apps; Roles, People and Automations are on the Build page, not in the rail.
+  await expect(rail.getByRole('link', { name: 'Build', exact: true })).toBeVisible();
   await expect(rail.getByRole('link', { name: 'All apps' })).toBeVisible();
+  for (const gone of ['Roles', 'People']) await expect(rail.getByRole('link', { name: gone, exact: true })).toHaveCount(0);
+  await expect(rail.getByRole('button', { name: 'Automations' })).toHaveCount(0);
+  expect(await rail.locator('.rail-group span').allTextContents()).toEqual(['Forms', 'Reports', 'Tables']);
 
   // To a table, then to another, then to a report, by the rail alone; the mark moves with each.
   await table('Loads').click();
-  await expect(inMain(page).getByRole('button', { name: 'Rename table Loads' })).toBeVisible();
+  await expect(inMain(page).getByRole('heading', { level: 1, name: 'Loads' })).toBeVisible();
   await expect(current).toHaveCount(1);
   await expect(table('Loads')).toHaveAttribute('aria-current', 'page');
   await table('Crops').click();
-  await expect(inMain(page).getByRole('button', { name: 'Rename table Crops' })).toBeVisible();
+  await expect(inMain(page).getByRole('heading', { level: 1, name: 'Crops' })).toBeVisible();
   await expect(current).toHaveCount(1);
   await expect(table('Crops')).toHaveAttribute('aria-current', 'page');
   await expect(table('Loads')).not.toHaveAttribute('aria-current', 'page');
@@ -4182,6 +4241,12 @@ test('at a desk an app has a rail: from one table to another and to a report by 
   await expect(current).toHaveCount(1);
   await expect(current).toHaveText('Loads by month');
   await expect(table('Crops')).not.toHaveAttribute('aria-current', 'page');
+  // Build is the current page on Build, and still on a table's open fields.
+  await rail.getByRole('link', { name: 'Build', exact: true }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Build' })).toBeVisible();
+  await expect(current).toHaveText('Build');
+  await editFields(page, 'Crops');
+  await expect(current).toHaveText('Build');
   await expectNoSidewaysScroll(page, info);
   void app;
 });
@@ -4200,6 +4265,19 @@ test('at a desk the rail collapses to a strip, a group opens beside it, a link i
   await expect(rail.getByRole('button', { name: 'Open the menu' })).toBeVisible();
   expect(await width()).toBe(56);
   await expect(rail.getByRole('link', { name: 'Loads by month' })).toHaveCount(0);
+
+  // The strip keeps Build and All apps as icon links at its foot.
+  const build = rail.getByRole('link', { name: 'Build', exact: true });
+  const all = rail.getByRole('link', { name: 'All apps' });
+  await expect(build).toBeVisible();
+  await expect(all).toBeVisible();
+  const [buildBox, allBox] = [(await build.boundingBox())!, (await all.boundingBox())!];
+  expect(buildBox.y).toBeLessThan(allBox.y);
+  expect(allBox.y + allBox.height).toBeGreaterThan(page.viewportSize()!.height - 120);
+  await build.click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Build' })).toBeVisible();
+  await expect(build).toHaveAttribute('aria-current', 'page');
+  await page.goBack();
 
   await rail.getByRole('button', { name: 'Reports' }).click();
   const link = rail.getByRole('link', { name: 'Loads by month' });

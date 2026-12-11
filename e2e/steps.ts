@@ -67,8 +67,7 @@ export async function newApp(page: Page, info: TestInfo, name: string | null, te
   await shot(page, info, template ? `app-new-${template.toLowerCase().replaceAll(' ', '-')}` : 'app-new');
   const made = await page.getByLabel('App name').inputValue();
   await press(info, page.getByRole('button', { name: 'Create' }));
-  await expect(page.getByRole('button', { name: `Rename app ${made}` })).toBeVisible();
-  await expect(page.getByRole('heading', { level: 1 })).toBeFocused();
+  await expect(page.getByRole('heading', { level: 1, name: made })).toBeFocused();
   return { name: made, url: page.url() };
 }
 
@@ -123,3 +122,55 @@ export const inMain = (page: Page): Locator => page.getByRole('main');
 
 /** The rail down the side of an app's pages, at desk width only. */
 export const appRail = (page: Page): Locator => page.getByRole('navigation', { name: 'This app' });
+
+/** Opens the Build page of the app the page is on, by the quiet link at the foot of the app page or by the rail. */
+export async function openBuild(page: Page) {
+  if (await page.getByRole('heading', { level: 1, name: 'Build', exact: true }).isVisible()) return;
+  // At a desk the rail has the link on every page of the app. A phone has the quiet link on the app page only, so a table or a record goes there first.
+  const desk = (page.viewportSize()?.width ?? 0) >= 1024;
+  if (!desk && !/\/apps\/[^/]+$/.test(new URL(page.url()).pathname)) {
+    const back = inMain(page).getByRole('link', { name: /^Back to / }).first();
+    const toBuild = (await back.innerText()).includes('Build');
+    await back.click();
+    await expect(page).toHaveURL(/\/apps\/[^/]+(\/build)?$/);
+    if (toBuild) {
+      await expect(page.getByRole('heading', { level: 1, name: 'Build' })).toBeVisible();
+      return;
+    }
+  }
+  await page.getByRole('link', { name: 'Build', exact: true }).first().click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Build' })).toBeVisible();
+}
+
+/** From the Build page, opens the table of that name with its fields open for design. */
+export async function editFields(page: Page, table: string) {
+  const row = inMain(page).locator('section.build-box').filter({ has: page.getByRole('heading', { level: 2, name: 'Tables', exact: true }) }).getByRole('listitem').filter({ has: page.getByText(table, { exact: true }) });
+  await row.getByRole('link', { name: 'Edit fields' }).click();
+  await expect(page.getByText("You are editing this table's fields.")).toBeVisible();
+}
+
+/** From a table's page, goes by Build to the New form or New report link of that table. */
+export async function startNew(page: Page, kind: 'form' | 'report', table: string) {
+  await expect(page.getByRole('heading', { level: 1, name: table })).toBeVisible();
+  await openBuild(page);
+  const box = inMain(page).getByRole('region', { name: kind === 'form' ? 'Forms' : 'Reports', exact: true });
+  await box.locator('.build-group').filter({ has: page.getByRole('heading', { level: 3, name: table, exact: true }) }).getByRole('link', { name: `New ${kind}` }).click();
+}
+
+/** From a table's page, to the app's page: the table's own back link, or from its open fields by way of Build. */
+export async function toAppPage(page: Page) {
+  if (await page.getByRole('heading', { level: 1, name: 'Build', exact: true }).isVisible()) {
+    await inMain(page).getByRole('link', { name: /^Back to / }).click();
+    return;
+  }
+  const back = inMain(page).getByRole('link', { name: /^Back to (tables|Build)$/ });
+  const byBuild = (await back.innerText()).includes('Build');
+  await back.click();
+  if (byBuild) await inMain(page).getByRole('link', { name: /^Back to / }).click();
+}
+
+/** By Build, opens the designer of a form or report by its name. */
+export async function editFromBuild(page: Page, name: string) {
+  await openBuild(page);
+  await inMain(page).getByRole('link', { name: `Edit ${name}`, exact: true }).click();
+}
