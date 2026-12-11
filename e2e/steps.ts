@@ -174,3 +174,10 @@ export async function editFromBuild(page: Page, name: string) {
   await openBuild(page);
   await inMain(page).getByRole('link', { name: `Edit ${name}`, exact: true }).click();
 }
+
+/** The link that opens a report from the page shown: its tile on an app's page, or its line in a list of reports. */
+export function reportLink(page: Page, name: string): Locator {
+  const main = inMain(page);
+  return main.getByRole('link', { name: `Open ${name}`, exact: true })
+    .or(main.getByRole('article', { name, exact: true }).getByRole('link', { name, exact: true }));
+}

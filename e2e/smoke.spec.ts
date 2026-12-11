@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { crc32, deflateSync, inflateRawSync } from 'node:zlib';
 import pg from 'pg';
 import { letThrough } from './guard.ts';
-import { PASSWORD, appRail, editFields, openBuild, expectNoSidewaysScroll, editFromBuild, expectTall, inMain, startNew, toAppPage, isPhone, tapMin, newApp, pick, press, shot, signUp } from './steps.ts';
+import { PASSWORD, appRail, editFields, openBuild, expectNoSidewaysScroll, editFromBuild, expectTall, inMain, startNew, toAppPage, isPhone, tapMin, newApp, pick, press, reportLink, shot, signUp } from './steps.ts';
 import { csvFile, lastYearsLoads, workbookFile } from './sheets.ts';
 import { databaseUrls } from './urls.ts';
 
@@ -1251,7 +1251,7 @@ test.describe(() => {
     // On the app page the report opens from its card, and a record opens from the report.
     await inMain(page).getByRole('link', { name: 'Back to Work Orders' }).click();
     await toAppPage(page);
-    await press(info, inMain(page).getByRole('link', { name: 'Open Overdue work orders' }));
+    await press(info, reportLink(page, 'Overdue work orders'));
     await expect(page.getByRole('heading', { level: 1, name: 'Overdue work orders' })).toBeVisible();
     await press(info, inMain(page).getByRole('link', { name: 'Open Seat cushion' }));
     await expect(page.getByRole('heading', { name: 'Record' })).toBeVisible();
@@ -2950,7 +2950,7 @@ async function expectTemplateHome(page: Page, info: TestInfo, tiles: string[], t
 /** Opens a report from its tile on the app page and waits for the report's own page, inside the screen. */
 async function openReport(page: Page, info: TestInfo, appUrl: string, name: string) {
   await page.goto(appUrl);
-  await inMain(page).getByRole('link', { name: `Open ${name}`, exact: true }).click();
+  await reportLink(page, name).click();
   await expect(page.getByRole('heading', { level: 1, name, exact: true })).toBeVisible();
   await expect(page).toHaveURL(/\/reports\//);
   await expect(page.getByText('Loading report...')).toHaveCount(0);
@@ -3321,7 +3321,7 @@ test.describe(() => {
     // Nothing was added and no table was made: the app has its four tables, and Loads its four examples.
     await page.goto(app.url);
     await expect(inMain(page).getByRole('link', { name: 'loads last year', exact: true })).toHaveCount(0);
-    await inMain(page).getByRole('link', { name: 'Open Loads this month', exact: true }).click();
+    await reportLink(page, 'Loads this month').click();
     await expect(page.getByText('3 records', { exact: true })).toBeVisible();
 
     // Seen as a role that may add, the pages show what its people see, Import records among them; but nothing can be
@@ -3453,7 +3453,7 @@ test.describe(() => {
     }
     await shot(page, info, 'import-done');
     await page.goto(app.url);
-    await inMain(page).getByRole('link', { name: 'Open Loads by crop' }).click();
+    await reportLink(page, 'Loads by crop').click();
     await expect(page.locator('.report-totals-block')).toContainText('3,992 records');
 
     // The office fixes the 12 where they stand and imports the file it downloaded.
@@ -3494,7 +3494,7 @@ test.describe(() => {
     await expect(page.getByRole('heading', { name: 'Import finished' })).toBeVisible();
     await expect(page.getByText('12 records were added to Loads.')).toBeVisible();
     await page.goto(app.url);
-    await inMain(page).getByRole('link', { name: 'Open Loads by crop' }).click();
+    await reportLink(page, 'Loads by crop').click();
     await expect(page.locator('.report-totals-block')).toContainText('4,004 records');
     await expectNoSidewaysScroll(page, info);
 
