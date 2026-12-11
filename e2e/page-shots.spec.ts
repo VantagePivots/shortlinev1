@@ -47,7 +47,7 @@ test('the app\'s page and Build on a phone', async ({ page, request }, info) => 
 /** A report with a farm unit and this month's dates on, the way a person would have left it. */
 async function filteredReport(page: Page, phone: boolean) {
   await newApp(page, test.info(), 'Shop', 'Load sheets');
-  await page.getByRole('main').getByRole('link', { name: 'Open Loads this month', exact: true }).click();
+  await page.getByRole('main').getByRole('heading', { level: 3, name: 'Loads this month', exact: true }).getByRole('link').click();
   await expect(page.getByRole('heading', { level: 1, name: 'Loads this month' })).toBeVisible();
   const filters = page.getByRole('region', { name: 'Filters' });
   if (phone) await filters.getByRole('button', { name: /^Filters/ }).click();

@@ -4,7 +4,7 @@ import { expectNoSidewaysScroll, inMain, isPhone, newApp, press, signUp } from '
 /** Opens a report from the app's page, by its name. */
 async function openReport(page: Page, appUrl: string, name: string) {
   await page.goto(appUrl);
-  await inMain(page).getByRole('link', { name: `Open ${name}`, exact: true }).click();
+  await inMain(page).getByRole('heading', { level: 3, name, exact: true }).getByRole('link').click();
   await expect(page.getByRole('heading', { level: 1, name, exact: true })).toBeVisible();
   await expect(page.getByText('Loading report...')).toHaveCount(0);
 }
