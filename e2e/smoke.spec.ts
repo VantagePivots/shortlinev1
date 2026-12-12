@@ -3032,7 +3032,7 @@ test.describe(() => {
     await page.goto(app.url);
     await press(info, inMain(page).getByRole('link', { name: 'Fill in New work order' }));
     await expect(page.getByRole('heading', { name: 'New work order' })).toBeVisible();
-    expect(await page.locator('.form-fill [data-field-id] .field-label').allTextContents()).toEqual(['Equipment', 'Title', 'Assigned to', 'Due', 'Cost', 'Notes']);
+    expect(await page.locator('.form-fill [data-field-id] .field-label').allTextContents()).toEqual(['Work order no.', 'Equipment', 'Title', 'Assigned to', 'Due', 'Cost', 'Notes']);
     await expect(page.getByLabel('Status', { exact: true })).toHaveCount(0);
     await pick(page, info, 'Equipment', 'Kubota M7');
     await page.getByLabel('Title', { exact: true }).fill('Grease the loader pins');
