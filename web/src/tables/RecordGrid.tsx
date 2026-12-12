@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import type { CellValue, FieldDef, RecordDto, TableDef } from '@tabulary/shared';
 import { RECORD_CHANGED } from '@tabulary/shared/forms';
+import { changesInBulk } from '@tabulary/shared/bulk';
 import { mayWrite, rightsOf } from '../access';
 import { AttachmentCell } from '../files/AttachmentCell';
 import { AppScope } from '../people/api';
@@ -9,6 +10,9 @@ import { PeopleNotice } from '../people/PersonPicker';
 import { usePhone } from '../usePhone';
 import { CellEditor } from './CellEditor';
 import { FieldMenu } from './FieldMenu';
+import { SelectionBar } from './SelectionBar';
+import { HeadTick, RowTick, tickNames } from './Ticks';
+import { useSelection } from './selection';
 import { sameAsSent, sendAgainIfUntouched } from './afterChange';
 import { listNames, maySendAgain, saveFailure, type SaveFailure } from './saveFailure';
 import { fetchRecord, useRecords, type Sort } from './useRecords';
@@ -68,6 +72,8 @@ export function RecordGrid({ table, editing = false }: { table: TableDef; /** Th
   // A field that was just deleted can't be sorted by any more.
   const activeSort: Sort = sort.fieldId === 'id' || fields.some((f) => f.id === sort.fieldId) ? sort : { fieldId: 'id', dir: 'asc' };
   const list = useRecords(table.id, activeSort);
+  // The records ticked, kept while the page stays open; sorting and paging leave them as they are.
+  const selection = useSelection();
 
   const [errors, setErrors] = useState<CellErrors>({});
   // Cells whose last save failed, newest last. They stay marked, and the alert stays, until each is saved or the grid reloads.
@@ -344,7 +350,7 @@ export function RecordGrid({ table, editing = false }: { table: TableDef; /** Th
   /** On a phone a tap anywhere in a row opens its record; links and buttons keep their own meaning. */
   function openFromRow(e: MouseEvent<HTMLTableRowElement>, record: RecordDto) {
     if (e.defaultPrevented) return;
-    if (e.target instanceof Element && e.target.closest('a, button')) return;
+    if (e.target instanceof Element && e.target.closest('a, button, input, label')) return;
     navigate(recordPath(record));
   }
 
@@ -451,6 +457,11 @@ export function RecordGrid({ table, editing = false }: { table: TableDef; /** Th
   const retryKey = String(retryShown.current);
   const loadMoreFailure = list.error && list.records.length > 0 ? list.error.message : null;
 
+  // Ticking is offered where there is something to do with the ticked records.
+  const ticking = rights.delete || rights.export || (rights.change && fields.some((f) => changesInBulk(f) && mayWrite(rights, f.id)));
+  const shown = list.records.map((r) => r.id);
+  const names = tickNames(list.records);
+
   // Person cells pick from the app's people; the grid, not each cell, says while they are read and why they could not be.
   const picksPeople = !phone && fields.some((f) => f.type === 'user' && mayWrite(rights, f.id));
 
@@ -492,10 +503,13 @@ export function RecordGrid({ table, editing = false }: { table: TableDef; /** Th
             onRead={() => wrap.current?.querySelector<HTMLSelectElement>('.person-picker select')?.focus()} />
         ) : null}
 
+        {ticking ? <SelectionBar table={table} selection={selection} shown={shown} columns={columns.map((f) => f.id)} /> : null}
+
         <div className="grid-scroll">
           <table className="grid">
             <thead>
               <tr>
+                {ticking ? <th scope="col" className="select-col"><HeadTick state={selection.stateOf(shown)} onToggle={() => selection.toggleAll(shown)} /></th> : null}
                 {phone ? null : <th scope="col" className="open-col"><span className="sr-only">Open</span></th>}
                 {columns.map((field, i) => {
                   const active = activeSort.fieldId === field.id;
@@ -519,6 +533,11 @@ export function RecordGrid({ table, editing = false }: { table: TableDef; /** Th
             <tbody key={generation}>
               {list.records.map((record, index) => (
                 <tr key={record.id} className={phone ? 'tappable' : undefined} onClick={phone ? (e) => openFromRow(e, record) : undefined}>
+                  {ticking ? (
+                    <td className="select-col">
+                      <RowTick name={names.get(record.id) ?? record.id} checked={selection.has(record.id)} onToggle={(range) => selection.toggle(record.id, shown, range && !phone)} />
+                    </td>
+                  ) : null}
                   {phone ? null : <td className="open-col"><Link to={recordPath(record)}>Open</Link></td>}
                   {columns.map((field, i) => {
                     const key = cellKey(record.id, field.id);

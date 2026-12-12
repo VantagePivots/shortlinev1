@@ -66,12 +66,12 @@ export function onCountChanged(listener: () => void): () => void {
 
 /**
  * Whether a request that was answered with success added or took away records: a record added (in a table or through a
- * form) or deleted, an import's run, an app made (a template's examples with it), the examples taken out, a table or an
+ * form) or deleted (one at a time or ticked many at once), an import's run, an app made (a template's examples with it), the examples taken out, a table or an
  * app deleted.
  */
 function changesCount(method: string, path: string): boolean {
   const route = path.split('?')[0]!;
-  if (method === 'POST') return /^\/api\/(tables|forms)\/[^/]+\/records$/.test(route) || /^\/api\/imports\/[^/]+\/run$/.test(route) || route === '/api/apps' || /^\/api\/apps\/[^/]+\/examples\/remove$/.test(route);
+  if (method === 'POST') return /^\/api\/(tables|forms)\/[^/]+\/records$/.test(route) || /^\/api\/tables\/[^/]+\/records\/delete$/.test(route) || /^\/api\/imports\/[^/]+\/run$/.test(route) || route === '/api/apps' || /^\/api\/apps\/[^/]+\/examples\/remove$/.test(route);
   if (method === 'DELETE') return /^\/api\/tables\/[^/]+(\/records\/[^/]+)?$/.test(route) || /^\/api\/apps\/[^/]+$/.test(route);
   return false;
 }
@@ -191,14 +191,17 @@ export function fileNameOf(disposition: string | null): string {
  * file, or another answer, is never handed over as the file. When `signal` is aborted, what it was aborted with is
  * thrown, at whichever step the fetch had reached.
  */
-export async function download(path: string, signal?: AbortSignal): Promise<Download> {
+export async function download(path: string, signal?: AbortSignal, body?: unknown): Promise<Download> {
   const stopped = () => {
     if (signal?.aborted) throw signal.reason;
   };
   const seeing = seeAsHeader();
   let res: Response;
   try {
-    res = await fetch(path, { method: 'GET', credentials: 'include', headers: seeing, signal });
+    // With a `body` (too long for an address: a list of ids) the file is asked for by a POST.
+    res = body === undefined
+      ? await fetch(path, { method: 'GET', credentials: 'include', headers: seeing, signal })
+      : await fetch(path, { method: 'POST', credentials: 'include', headers: { ...seeing, 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });
   } catch {
     stopped();
     throw answerFailure(0, '', path);

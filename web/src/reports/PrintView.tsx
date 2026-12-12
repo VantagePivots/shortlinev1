@@ -1,8 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import type { FieldDef, ListGroupHead, ListResult, RecordDto, ReportResult, ReportView } from '@tabulary/shared';
+import type { FieldDef, ListGroupHead, ListResult, RecordDto, ReportResult, ReportView, TableDef } from '@tabulary/shared';
 import { readReportFilters, reportFilterQuery } from '@tabulary/shared/report-filters';
 import { REPORT_LIMITS, REPORT_MESSAGES, describeReport, problemPlace } from '@tabulary/shared/reports';
 import { ROLE_MESSAGES } from '@tabulary/shared/roles';
@@ -12,9 +12,11 @@ import { useAuth } from '../auth/AuthProvider';
 import { holdProps } from '../tables/hold';
 import { failureMessage } from '../tables/saveFailure';
 import { NotFound } from '../tables/TablePage';
+import { fetchTable, tableKey } from '../tables/useRecords';
 import { displayText } from '../tables/values';
 import { Page } from '../ui';
-import { fetchReport, placesOf, reportKey, runReport } from './api';
+import { printStateOf, readChosen } from '../tables/bulk';
+import { fetchReport, placesOf, reportKey, runChosen, runReport } from './api';
 import { ReportTotals, countText, recordsText, totalText } from './ReportResult';
 import { usePrintedText } from './print';
 
@@ -90,7 +92,80 @@ function PrintScreen({ reportId }: { reportId: string }) {
   // Printing is a way of taking the records away, as export is: without that right nothing is read for it.
   if (!rightsOf(view.data.table).export) return <CantPrint reportId={reportId} view={view.data} />;
   if (view.data.report.kind !== 'list') return <Navigate to={`/reports/${encodeURIComponent(reportId)}`} replace />;
-  return <PrintList reportId={reportId} view={view.data} />;
+  return <PrintReport reportId={reportId} view={view.data} />;
+}
+
+/**
+ * A list report's print: every record, or, when the page was left with rows ticked, only those (their ids are in the
+ * navigation's state, never in the address; a print opened without them prints the whole list).
+ */
+function PrintReport({ reportId, view }: { reportId: string; view: ReportView }) {
+  const { report, table, timeZone } = view;
+  const [params] = useSearchParams();
+  const ticked = printStateOf(useLocation().state)?.ids ?? null;
+  // The filters the report page was left with, in this address; they narrow every page read.
+  const filterKey = reportFilterQuery(readReportFilters(params));
+  const filters = useMemo(() => readReportFilters(new URLSearchParams(filterKey.slice(1))), [filterKey]);
+  const tickedKey = ticked === null ? '' : ticked.join(',');
+  const source: PrintSource = {
+    key: `${reportId}?${filterKey}#${tickedKey}`, table, timeZone, title: report.name, words: describeReport(report, table),
+    backTo: `/reports/${encodeURIComponent(reportId)}${filterKey === '' ? '' : `?${filterKey.slice(1)}`}`, backLabel: 'Back to the report',
+    editTo: `/reports/${encodeURIComponent(reportId)}/edit`, ticked: ticked?.length ?? null,
+    read: (page) => (ticked ? runChosen(reportId, ticked, page, filters) : runReport(reportId, page, undefined, filters)),
+  };
+  return <PrintList source={source} />;
+}
+
+/** `/tables/:tableId/print`: the records ticked on a table's page, as its grid shows them, then the browser's print dialog. */
+export function TablePrintView() {
+  const { tableId = '' } = useParams();
+  return <TablePrintScreen key={tableId} tableId={tableId} />;
+}
+
+/** What the table's print says when it was opened without records to print (the address typed, or the history gone). */
+export const NOTHING_TO_PRINT = 'Nothing is chosen to print. Go back to the table and tick the records to print.';
+
+function TablePrintScreen({ tableId }: { tableId: string }) {
+  const table = useQuery({ queryKey: tableKey(tableId), queryFn: () => fetchTable(tableId) });
+  const chosen = printStateOf(useLocation().state);
+  if (table.isPending) return <p role="status" className="page">{LOADING}</p>;
+  const code = codeOf(table.error);
+  if (code === 'not_found') return <NotFound what="table" backTo="/apps" backLabel="Back to your apps" />;
+  if (!table.data) {
+    if (code === 'unauthenticated') return <p role="status" className="page">{LOADING}</p>;
+    return (
+      <Page title="Table">
+        <p role="alert" className="form-alert">{table.error?.message ?? UNEXPECTED}</p>
+        <button type="button" onClick={() => void table.refetch()}>Try again</button>
+      </Page>
+    );
+  }
+  const def = table.data;
+  const back = `/tables/${encodeURIComponent(def.id)}`;
+  if (!rightsOf(def).export) {
+    return (
+      <section className="page wide print-view">
+        <Link className="back" to={back}>Back to the table</Link>
+        <h1>{def.name}</h1>
+        <p role="alert" className="form-alert">{ROLE_MESSAGES.cantExport}</p>
+      </section>
+    );
+  }
+  if (!chosen) {
+    return (
+      <section className="page wide print-view">
+        <Link className="back" to={back}>Back to the table</Link>
+        <h1>{def.name}</h1>
+        <p role="status">{NOTHING_TO_PRINT}</p>
+      </section>
+    );
+  }
+  const source: PrintSource = {
+    key: `${def.id}#${chosen.ids.join(',')}`, table: def, timeZone: null, title: def.name, words: null,
+    backTo: back, backLabel: 'Back to the table', editTo: null, ticked: chosen.ids.length,
+    read: (page) => readChosen(def.id, chosen.ids, chosen.columns ?? def.fields.map((f) => f.id), page),
+  };
+  return <PrintList source={source} />;
 }
 
 /** The print view for someone whose role may not export the report's table: it says so, and reads and prints nothing. */
@@ -117,17 +192,39 @@ interface Failure { error: unknown; key: number; read: number; total: number | n
 
 const recordsIn = (pages: ListResult[]) => pages.reduce((n, p) => n + p.records.length, 0);
 
-function PrintList({ reportId, view }: { reportId: string; view: ReportView }) {
-  const { report, table, timeZone } = view;
+/** What a print is made from: the table, how to read a page of its records, and the words round them. */
+interface PrintSource {
+  /** Changes when what is read changes, so the reading starts again. */
+  key: string;
+  table: TableDef;
+  /** The account's time zone for the stamp; null until a page says (a table's print). */
+  timeZone: string | null;
+  title: string;
+  /** What the list shows, in words, under the title; none for a table's own records. */
+  words: string | null;
+  backTo: string;
+  backLabel: string;
+  /** Where a designer may change the report; none for a table. */
+  editTo: string | null;
+  /** How many records were ticked, when only those are printed. */
+  ticked: number | null;
+  read(page: number): Promise<ReportResult>;
+}
+
+/** Said under the title when only the ticked records are printed. */
+export const printTickedText = (n: number): string => `Only the ${n === 1 ? '1 record' : `${countText(n)} records`} ticked.`;
+
+function PrintList({ source }: { source: PrintSource }) {
+  const { table, title, words } = source;
   const { me } = useAuth();
-  const printed = usePrintedText(timeZone);
-  // The filters the report page was left with, in this address; they narrow every page read.
-  const [params] = useSearchParams();
-  const filterKey = reportFilterQuery(readReportFilters(params));
-  const filters = useMemo(() => readReportFilters(new URLSearchParams(filterKey.slice(1))), [filterKey]);
+  // The latest way of reading a page: the reading below goes on with it, and starts again only when `source.key` changes.
+  const reader = useRef(source.read);
+  reader.current = source.read;
   // The pages read so far, in order. The ref is what the reading goes on from; the state is what is drawn.
   const read = useRef<ListResult[]>([]);
   const [pages, setPages] = useState<ListResult[]>([]);
+  const zone = source.timeZone ?? (pages[0] && 'timeZone' in pages[0] && typeof pages[0].timeZone === 'string' ? pages[0].timeZone : 'UTC');
+  const printed = usePrintedText(zone);
   const [phase, setPhase] = useState<Phase>('reading');
   const [failure, setFailure] = useState<Failure | null>(null);
   const [notFound, setNotFound] = useState(false);
@@ -145,7 +242,7 @@ function PrintList({ reportId, view }: { reportId: string; view: ReportView }) {
     // This run's reading: it stops when the page is left (or the run is replaced), and only it, uncancelled, prints.
     let cancelled = false;
     const ask = (n: number) => {
-      if (out.current?.n !== n) out.current = { n, answer: runReport(reportId, n, undefined, filters) };
+      if (out.current?.n !== n) out.current = { n, answer: reader.current(n) };
       return out.current.answer;
     };
     void (async () => {
@@ -186,7 +283,7 @@ function PrintList({ reportId, view }: { reportId: string; view: ReportView }) {
     return () => {
       cancelled = true;
     };
-  }, [reportId, attempt, filters]);
+  }, [source.key, attempt]);
 
   useLayoutEffect(() => {
     if (phase === 'reading' || !focusHeading.current) return;
@@ -196,7 +293,7 @@ function PrintList({ reportId, view }: { reportId: string; view: ReportView }) {
     if (at === null || at === document.body) heading.current?.focus();
   }, [phase, failure]);
 
-  if (notFound) return <NotFound what="report" backTo="/apps" backLabel="Back to your apps" />;
+  if (notFound) return <NotFound what={source.editTo === null ? 'table' : 'report'} backTo="/apps" backLabel="Back to your apps" />;
 
   /** Reads on from the page that failed; while it reads, its button is held (it keeps focus) and a press does nothing. */
   function tryAgain() {
@@ -221,10 +318,11 @@ function PrintList({ reportId, view }: { reportId: string; view: ReportView }) {
 
   return (
     <section className={`page wide print-view${landscape ? ' print-landscape' : ''}${fields.length > FULL_TYPE_FIELDS ? ' print-dense' : ''}`}>
-      <Link className="back" to={`/reports/${encodeURIComponent(reportId)}${filterKey === '' ? '' : `?${filterKey.slice(1)}`}`}>Back to the report</Link>
+      <Link className="back" to={source.backTo}>{source.backLabel}</Link>
       <p className="report-of">{table.name}</p>
-      <h1 ref={heading} tabIndex={-1}>{report.name}</h1>
-      <p className="report-words">{describeReport(report, table)}</p>
+      <h1 ref={heading} tabIndex={-1}>{title}</h1>
+      {words !== null ? <p className="report-words">{words}</p> : null}
+      {source.ticked !== null ? <p className="print-filtered">{printTickedText(source.ticked)}</p> : null}
       {first?.filtered ? <p className="print-filtered">{first.filtered}</p> : null}
       <p className="print-stamp">{[me?.accountName, printed].filter(Boolean).join(' · ')}</p>
       <p role="status" className="report-range">{status}</p>
@@ -233,7 +331,7 @@ function PrintList({ reportId, view }: { reportId: string; view: ReportView }) {
           <p>{failureText}</p>
           <ul>{places.map(([place, message]) => <li key={place}>{`${problemPlace(place)}: ${message}`}</li>)}</ul>
           {/* Changing it is offered only to someone who may design its table. */}
-          {rightsOf(table).design ? <p className="quiet-line"><Link className="quiet-link" to={`/reports/${encodeURIComponent(reportId)}/edit`}>Edit this report</Link></p> : null}
+          {source.editTo !== null && rightsOf(table).design ? <p className="quiet-line"><Link className="quiet-link" to={source.editTo}>Edit this report</Link></p> : null}
         </div>
       ) : null}
       {failure && !places ? (
@@ -250,7 +348,7 @@ function PrintList({ reportId, view }: { reportId: string; view: ReportView }) {
         {phase === 'done' && readCount === 0 ? <p className="report-empty">{REPORT_MESSAGES.noRecords}</p> : null}
         {first && readCount > 0 ? (
           <>
-            <PrintRecords fields={fields} pages={pages} name={report.name} />
+            <PrintRecords fields={fields} pages={pages} name={title} />
             {/* A cut print's totals are the whole report's, and are headed so. */}
             <ReportTotals table={table} result={first} heading={cut ? printAllText(total) : undefined} />
           </>

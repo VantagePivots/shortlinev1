@@ -4,6 +4,8 @@ import type { FieldDef, ListGroupHead, ListResult, RecordDto, ReportBody, Report
 import { FIELD_GONE_NAME } from '@tabulary/shared/filter';
 import { REPORT_MESSAGES, TOTAL_NAMES } from '@tabulary/shared/reports';
 import { usePhone } from '../usePhone';
+import { HeadTick, RowTick, tickNames } from '../tables/Ticks';
+import type { Selection } from '../tables/selection';
 import { displayText, namesWithNumbers } from '../tables/values';
 import { chartModel } from './chartModel';
 import { ChartView } from './Charts';
@@ -65,16 +67,21 @@ function partsOf(result: ListResult): Part[] {
  * card per record. Values are shown as the grid shows them and totals as the text they arrived as; a record opens its
  * record page. `name` names the table for a screen reader (the report's name where there is one).
  */
-export function ListResultView({ table, result, name }: { table: TableDef; result: ListResult; name?: string }) {
+export function ListResultView({ table, result, name, selection }: { table: TableDef; result: ListResult; name?: string; selection?: Selection }) {
   const phone = usePhone();
   if (result.records.length === 0) return <p className="report-empty">{REPORT_MESSAGES.noRecords}</p>;
   const fields = result.columns.map((id) => table.fields.find((f) => f.id === id)).filter((f): f is FieldDef => f !== undefined);
   const names = namesWithNumbers(result.records);
   const nameOf = (record: RecordDto) => names.get(record.id) ?? record.label;
   const parts = partsOf(result);
-  const view = { table, fields, nameOf, parts, totals: result.totals };
+  // Ticking: each record's box is named for it, and the header's box covers the records of this page.
+  const ticks = selection ? { selection, shown: result.records.map((r) => r.id), names: tickNames(result.records) } : undefined;
+  const view = { table, fields, nameOf, parts, totals: result.totals, ticks };
   return phone ? <ReportCards {...view} /> : <ReportTable {...view} name={name ?? table.name} />;
 }
+
+/** What a list needs to draw tick boxes: the selection, the ids of the records on the page in order, and each record's name for its box. */
+interface Ticks { selection: Selection; shown: string[]; names: Map<string, string> }
 
 interface ViewProps {
   table: TableDef;
@@ -82,16 +89,18 @@ interface ViewProps {
   nameOf(record: RecordDto): string;
   parts: Part[];
   totals: TotalValue[];
+  ticks?: Ticks | undefined;
 }
 
-function ReportTable({ table, fields, nameOf, parts, totals, name }: ViewProps & { name: string }) {
-  const width = fields.length + 1;
+function ReportTable({ table, fields, nameOf, parts, totals, name, ticks }: ViewProps & { name: string }) {
+  const width = fields.length + 1 + (ticks ? 1 : 0);
   return (
     <div className="report-scroll">
       <table className="report-table">
         <caption className="sr-only">{name}</caption>
         <thead>
           <tr>
+            {ticks ? <th scope="col" className="select-col"><HeadTick state={ticks.selection.stateOf(ticks.shown)} onToggle={() => ticks.selection.toggleAll(ticks.shown)} /></th> : null}
             <th scope="col" className="open-col">Open</th>
             {fields.map((f) => <th key={f.id} scope="col">{f.name}</th>)}
           </tr>
@@ -107,18 +116,23 @@ function ReportTable({ table, fields, nameOf, parts, totals, name }: ViewProps &
             ) : null}
             {records.map((record) => (
               <tr key={record.id}>
+                {ticks ? (
+                  <td className="select-col">
+                    <RowTick name={ticks.names.get(record.id) ?? record.id} checked={ticks.selection.has(record.id)} onToggle={(range) => ticks.selection.toggle(record.id, ticks.shown, range)} />
+                  </td>
+                ) : null}
                 <td className="open-col">
                   <Link className="record-link" to={recordPath(table, record)} aria-label={`Open ${nameOf(record)}`}>Open</Link>
                 </td>
                 {fields.map((f) => <td key={f.id}>{displayText(record.values[f.id] ?? null, f)}</td>)}
               </tr>
             ))}
-            {group && group.totals.length > 0 ? <TotalRow heading={`Total for ${group.label}`} fields={fields} totals={group.totals} /> : null}
+            {group && group.totals.length > 0 ? <TotalRow heading={`Total for ${group.label}`} fields={fields} totals={group.totals} ticked={ticks !== undefined} /> : null}
           </tbody>
         ))}
         {totals.length > 0 ? (
           <tfoot>
-            <TotalRow heading="Total" fields={fields} totals={totals} />
+            <TotalRow heading="Total" fields={fields} totals={totals} ticked={ticks !== undefined} />
           </tfoot>
         ) : null}
       </table>
@@ -130,13 +144,14 @@ function ReportTable({ table, fields, nameOf, parts, totals, name }: ViewProps &
  * A line of totals: its heading in the first cell, then each field's totals under that field's heading. On paper the
  * heading is a line of its own above it (hidden from a screen reader, which hears the heading cell on screen).
  */
-function TotalRow({ heading, fields, totals }: { heading: string; fields: FieldDef[]; totals: TotalValue[] }) {
+function TotalRow({ heading, fields, totals, ticked = false }: { heading: string; fields: FieldDef[]; totals: TotalValue[]; ticked?: boolean }) {
   return (
     <>
       <tr className="print-row total-head-row" aria-hidden="true">
         <td colSpan={Math.max(1, fields.length)}>{heading}</td>
       </tr>
       <tr className="total-row">
+        {ticked ? <td className="select-col" /> : null}
         <th scope="row" className="total-head">{heading}</th>
         {fields.map((f) => (
           <td key={f.id}>
@@ -148,12 +163,12 @@ function TotalRow({ heading, fields, totals }: { heading: string; fields: FieldD
   );
 }
 
-function ReportCards({ table, fields, nameOf, parts, totals }: ViewProps) {
+function ReportCards({ table, fields, nameOf, parts, totals, ticks }: ViewProps) {
   const fieldName = (id: string) => table.fields.find((f) => f.id === id)?.name ?? FIELD_GONE_NAME;
   return (
     <div className="report-cards">
       {parts.map(({ group, records }, n) => {
-        const cards = <RecordCards table={table} fields={fields} nameOf={nameOf} records={records} />;
+        const cards = <RecordCards table={table} fields={fields} nameOf={nameOf} records={records} ticks={ticks} />;
         if (!group) return <div key="all">{cards}</div>;
         return (
           <GroupSection key={`${n}:${String(group.value)}`} heading={groupName(group)} count={recordsText(group.count)}
@@ -182,19 +197,20 @@ function GroupSection({ heading, count: countText, totals, children }: { heading
   );
 }
 
-function RecordCards({ table, fields, nameOf, records }: { table: TableDef; fields: FieldDef[]; nameOf(record: RecordDto): string; records: RecordDto[] }) {
+function RecordCards({ table, fields, nameOf, records, ticks }: { table: TableDef; fields: FieldDef[]; nameOf(record: RecordDto): string; records: RecordDto[]; ticks?: Ticks | undefined }) {
   return (
     <ul className="record-cards">
-      {records.map((record) => <RecordCard key={record.id} table={table} fields={fields} name={nameOf(record)} record={record} />)}
+      {records.map((record) => <RecordCard key={record.id} table={table} fields={fields} name={nameOf(record)} record={record} ticks={ticks} />)}
     </ul>
   );
 }
 
 /** One link per record: its name, then each field shown and its value, which a screen reader hears as the link's description. */
-function RecordCard({ table, fields, name, record }: { table: TableDef; fields: FieldDef[]; name: string; record: RecordDto }) {
+function RecordCard({ table, fields, name, record, ticks }: { table: TableDef; fields: FieldDef[]; name: string; record: RecordDto; ticks?: Ticks | undefined }) {
   const id = useId();
   return (
-    <li>
+    <li className={ticks ? 'ticked-card' : undefined}>
+      {ticks ? <RowTick name={ticks.names.get(record.id) ?? record.id} checked={ticks.selection.has(record.id)} onToggle={() => ticks.selection.toggle(record.id, ticks.shown)} /> : null}
       <Link className="record-card" to={recordPath(table, record)} aria-label={`Open ${name}`} aria-describedby={id}>
         <span className="record-card-name">{name}</span>
         <dl id={id}>
@@ -306,8 +322,8 @@ export function ReportTotals({ table, result, heading }: { table: TableDef; resu
  * draws the chart above its table from the same result. `name` names the table and the chart for a screen reader (the
  * report's name; the table's when not given, as in the designer's preview). The chart decides for itself whether it is drawn narrow.
  */
-export function ReportResultView({ table, body, result, name }: { table: TableDef; body: ReportBody; result: ReportResult; name?: string }) {
-  if (result.kind === 'list') return <ListResultView table={table} result={result} name={name} />;
+export function ReportResultView({ table, body, result, name, selection }: { table: TableDef; body: ReportBody; result: ReportResult; name?: string; selection?: Selection }) {
+  if (result.kind === 'list') return <ListResultView table={table} result={result} name={name} {...(selection ? { selection } : {})} />;
   const names = summaryNames(body, table);
   const shownName = name ?? table.name;
   const chart = body.kind === 'summary' ? body.chart : undefined;

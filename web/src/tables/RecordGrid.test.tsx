@@ -287,7 +287,8 @@ describe('on a phone', () => {
     expect(within(rows[1]!).getByText('Yes')).toBeInTheDocument();
     expect(within(rows[2]!).getByText('No')).toBeInTheDocument();
     expect(within(screen.getByRole('table')).queryByRole('textbox')).not.toBeInTheDocument();
-    expect(within(screen.getByRole('table')).queryByRole('checkbox')).not.toBeInTheDocument();
+    // The only tick boxes are the selection's, never a cell's own.
+    expect(within(screen.getByRole('table')).getAllByRole('checkbox').map((c) => c.getAttribute('aria-label'))).toEqual(['Select all records shown', 'Select Tractor 1', 'Select Tractor 2']);
     // Sorting still works.
     expect(screen.getByRole('button', { name: 'Sort by Year' })).toBeInTheDocument();
   });
@@ -313,10 +314,11 @@ describe('on a phone', () => {
     const link = await screen.findByRole('link', { name: 'Open record 1' });
     expect(link).toHaveTextContent(/^2001$/);
     expect(link.closest('td')).toHaveClass('pin');
-    const headers = screen.getAllByRole('columnheader');
+    // The tick box is the first column; the record name follows it, pinned.
+    const headers = screen.getAllByRole('columnheader').slice(1);
     expect(headers.map((h) => within(h).getByRole('button', { name: /^Sort by/ }).textContent)).toEqual(['Year', 'Name']);
     expect(headers[0]).toHaveClass('pin');
-    const cells = within(screen.getAllByRole('row')[1]!).getAllByRole('cell');
+    const cells = within(screen.getAllByRole('row')[1]!).getAllByRole('cell').slice(1);
     expect(cells.map((c) => c.textContent)).toEqual(['2001', 'Tractor 1']);
   });
 
@@ -823,7 +825,7 @@ test('a yes/no formula shows Yes, No, or an empty cell when the value is blank o
   ], nextCursor: null } } });
   renderApp(<RecordGrid table={machines} />);
   await screen.findByLabelText('Name for record 1');
-  const overdue = machines.fields.findIndex((f) => f.id === 'f_overdue') + 1; // the first cell of a row is Open
+  const overdue = machines.fields.findIndex((f) => f.id === 'f_overdue') + 2; // the first cell of a row is its tick box, then Open
   const rows = screen.getAllByRole('row').slice(1);
   expect(rows).toHaveLength(4);
   expect(rows.map((r) => r.querySelectorAll('td')[overdue]?.textContent)).toEqual(['Yes', 'No', '', '']);

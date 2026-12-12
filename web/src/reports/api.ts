@@ -48,6 +48,9 @@ export const runReport = (reportId: string, page: number, size?: number, filters
 /** The whole report as a file, read to its end (see `download`); `signal` stops it. */
 export const exportReport = (reportId: string, format: ExportFormat, signal?: AbortSignal, filters?: ReportFilters): Promise<Download> =>
   download(reportExportPath(reportId, format, filters), signal);
+/** A page of only the records with these ids, as the report reads them: what its print holds when rows were ticked. */
+export const runChosen = (reportId: string, ids: readonly string[], page: number, filters?: ReportFilters) =>
+  api<ReportResult>('POST', reportRunPath(reportId, page, undefined, filters), { ids });
 export const previewReport = (tableId: string, body: ReportBody) => api<ReportResult>('POST', previewPath(tableId), body);
 export const createReport = (tableId: string, input: ReportInput) => api<ReportDef>('POST', tableReportsPath(tableId), input);
 export const updateReport = (reportId: string, input: ReportInput & { version: number }) => api<ReportDef>('PATCH', reportPath(reportId), input);

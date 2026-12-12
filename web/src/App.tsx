@@ -24,7 +24,7 @@ import { ImportStart } from './import/ImportStart';
 import { NewAppPage } from './apps/NewAppPage';
 import { ReportDesigner } from './reports/ReportDesigner';
 import { ReportPage } from './reports/ReportPage';
-import { PrintView } from './reports/PrintView';
+import { PrintView, TablePrintView } from './reports/PrintView';
 import { PeoplePage } from './roles/PeoplePage';
 import { RoleEditor } from './roles/RoleEditor';
 import { RolesPage } from './roles/RolesPage';
@@ -134,6 +134,7 @@ export function App() {
         <Route path="/tables/:tableId/reports/new" element={<RequireSignIn><ReportDesigner /></RequireSignIn>} />
         <Route path="/reports/:reportId/edit" element={<RequireSignIn><ReportDesigner /></RequireSignIn>} />
         <Route path="/reports/:reportId/print" element={<RequireSignIn><PrintView /></RequireSignIn>} />
+        <Route path="/tables/:tableId/print" element={<RequireSignIn><TablePrintView /></RequireSignIn>} />
         <Route path="/reports/:reportId" element={<RequireSignIn><ReportPage /></RequireSignIn>} />
         <Route path="/tables/:tableId/import" element={<RequireSignIn><ImportStart /></RequireSignIn>} />
         <Route path="/apps/:appId/import" element={<RequireSignIn><ImportStart /></RequireSignIn>} />

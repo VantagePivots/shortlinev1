@@ -235,6 +235,60 @@ fieldset.record-lock { margin: 0; padding: 0; border: 0; min-width: 0; }
   .toolbar button { flex: 1; }
 }
 
+/* Tick boxes: the first cell of every row, 48 px square on a phone; the bar of the ticked records above the rows. */
+:root { --tick-w: 48px; }
+.grid th.select-col, .grid td.select-col { width: var(--tick-w); min-width: var(--tick-w); max-width: var(--tick-w); padding: 0; text-align: center; vertical-align: middle; }
+.tick-hit { display: inline-flex; align-items: center; justify-content: center; min-width: var(--tick-w); min-height: var(--tap); cursor: pointer; }
+.tick { width: 22px; height: 22px; margin: 0; }
+.selection-bar { margin: 0 0 8px; }
+.selection-bar.on {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 8px 12px; background: var(--paper);
+  border: 1px solid var(--rule); border-left: 4px solid var(--wheat-deep); border-radius: 8px; box-shadow: var(--lift);
+}
+.selection-count { margin: 0; font-weight: 600; }
+.selection-count:empty, .selection-result:empty { display: none; }
+.selection-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.selection-clear { margin-left: auto; }
+.selection-full, .selection-result { flex: 1 0 100%; margin: 0; color: var(--muted); }
+.selection-bar:not(.on) .selection-result { margin: 4px 0 0; }
+.selection-bar .form-alert { flex: 1 0 100%; margin: 0; }
+.change-field .field { margin-bottom: 12px; }
+.change-field label { display: block; font-weight: 600; }
+.change-field select { width: 100%; }
+.change-value-name { display: block; font-weight: 600; margin-bottom: 4px; }
+.change-field .change-empty { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-weight: 400; }
+@media (max-width: 639px) {
+  .grid th.pin, .grid td.pin { left: 0; }
+  .grid th.select-col, .grid td.select-col { position: sticky; left: 0; z-index: 1; }
+  .grid th.select-col + th.pin, .grid td.select-col + td.pin { left: var(--tick-w); }
+  .grid th.select-col { z-index: 3; }
+  /* The bar is held along the foot of the screen, under a dialog and over the page; the page leaves room for it. */
+  .selection-bar.on {
+    position: fixed; z-index: 6; left: 0; right: 0; bottom: 0; display: grid; grid-template-columns: 1fr auto; grid-template-areas: 'count clear' 'actions actions';
+    gap: 4px 8px; margin: 0; padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); border: 0; border-top: 2px solid var(--wheat-deep); border-radius: 0;
+  }
+  .selection-bar.on .selection-count { grid-area: count; }
+  .selection-bar.on .selection-clear { grid-area: clear; margin: 0; }
+  .selection-bar.on .selection-actions { grid-area: actions; display: grid; grid-template-columns: repeat(3, 1fr); }
+  .selection-bar.on .selection-actions button { min-width: 0; padding-left: 6px; padding-right: 6px; }
+  .selection-bar.on .selection-full, .selection-bar.on .selection-result, .selection-bar.on .form-alert { grid-column: 1 / -1; }
+  main:has(.selection-bar.on) { padding-bottom: 220px; }
+}
+@media screen and (min-width: 1024px) {
+  :root { --tick-w: 44px; }
+  .grid th.select-col, .grid td.select-col { position: sticky; left: 0; z-index: 1; background: var(--paper); }
+  .grid thead th.select-col { z-index: 3; background: var(--ground); }
+  .grid tbody tr:hover td.select-col { background: var(--tint); }
+  .grid .select-col + .open-col { left: var(--tick-w); }
+  .tick-hit { min-height: 32px; }
+}
+/* A report's tick box: a column of its table; on a phone, the left of each card. */
+.report-table th.select-col, .report-table td.select-col { width: var(--tick-w); min-width: var(--tick-w); padding: 0; text-align: center; vertical-align: middle; }
+.record-cards > li.ticked-card { display: flex; align-items: flex-start; gap: 0; }
+.record-cards > li.ticked-card > .record-card { flex: 1; min-width: 0; }
+.record-cards > li.ticked-card > .tick-hit { flex: none; min-height: var(--tap); align-self: flex-start; }
+@media print { .selection-bar, .select-col { display: none !important; } }
+
 /* Link picker and calculated values */
 .grid td.calc { padding-top: 15px; overflow-wrap: anywhere; }
 .calculated { display: block; min-height: var(--tap); padding: 8px 12px; overflow-wrap: anywhere; background: var(--ground); border: 1px solid var(--line); border-radius: 6px; }

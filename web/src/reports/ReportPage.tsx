@@ -4,9 +4,12 @@ import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-quer
 import type { ReportResult } from '@tabulary/shared';
 import { reportFilterParams, reportFilterQuery, readReportFilters, type ReportFilters } from '@tabulary/shared/report-filters';
 import { REPORT_MESSAGES, describeReport, problemPlace } from '@tabulary/shared/reports';
-import { rightsOf } from '../access';
+import { changesInBulk } from '@tabulary/shared/bulk';
+import { mayWrite, rightsOf } from '../access';
 import { ApiFailure, UNEXPECTED } from '../api/client';
 import { useAuth } from '../auth/AuthProvider';
+import { SelectionBar } from '../tables/SelectionBar';
+import { useSelection } from '../tables/selection';
 import { NotFound } from '../tables/TablePage';
 import { Page } from '../ui';
 import { fetchReport, placesOf, reportKey, reportPrintPath, reportRunKey, runReport } from './api';
@@ -51,6 +54,12 @@ function ReportScreen({ reportId }: { reportId: string }) {
     queryKey: reportRunKey(reportId, page, undefined, filterKey), queryFn: () => runReport(reportId, page, undefined, filters), placeholderData: keepPreviousData,
   });
   const heading = useRef<HTMLHeadingElement>(null);
+  // The records ticked on this report's rows: kept as pages are turned, and emptied when the page's filters change.
+  const selection = useSelection();
+  const clearSelection = selection.clear;
+  useEffect(() => {
+    clearSelection();
+  }, [filterKey]);
   const { me } = useAuth();
   // Before the report is read the account's zone is not known; the stamp is not drawn until it is.
   const printed = usePrintedText(view.data?.timeZone ?? 'UTC');
@@ -115,6 +124,8 @@ function ReportScreen({ reportId }: { reportId: string }) {
   const { report, table } = view.data;
   // Changing the report is offered, as a quiet link, to someone who may design its table; printing and export, to someone who may export.
   const rights = rightsOf(table);
+  // Ticking is offered on a list's rows where there is something to do with the ticked records.
+  const ticking = rights.delete || rights.export || (rights.change && table.fields.some((f) => changesInBulk(f) && mayWrite(rights, f.id)));
 
   /** Puts other filters on: they replace the ones in the address, and the report is shown from its first page. */
   function filter(next: ReportFilters) {
@@ -197,9 +208,12 @@ function ReportScreen({ reportId }: { reportId: string }) {
       {result ? (
         <>
           {/* Busy while the result shown is being read again (another page, or the same one afresh). */}
+          {result.kind === 'list' && ticking ? (
+            <SelectionBar table={table} selection={selection} shown={result.records.map((r) => r.id)} columns={result.columns} report={{ id: reportId, filters }} />
+          ) : null}
           <div className="report-result" aria-busy={fetching || undefined}>
             <ReportTotals table={table} result={result} />
-            <ReportResultView table={table} body={report} result={result} name={report.name} />
+            <ReportResultView table={table} body={report} result={result} name={report.name} {...(ticking ? { selection } : {})} />
           </div>
           {result.kind === 'list' && result.records.length > 0 ? (
             <nav aria-label="Pages" className="report-paging">

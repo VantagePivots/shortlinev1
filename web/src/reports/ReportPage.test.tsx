@@ -12,7 +12,8 @@ import { SAVED_ARRIVAL } from './ReportPage';
 import { ReportResultView, listPartText, pageText, rangeText } from './ReportResult';
 
 const base = { 'GET /api/me': { body: owner }, 'GET /api/reports/rp1': { body: openView } };
-const rowTexts = (table: HTMLElement) => within(table).getAllByRole('row').map((r) => Array.from(r.querySelectorAll('th, td')).map((c) => c.textContent));
+/** The text of each cell of each row; the tick boxes' column is left out, and has tests of its own. */
+const rowTexts = (table: HTMLElement) => within(table).getAllByRole('row').map((r) => Array.from(r.querySelectorAll('th, td')).filter((c) => !c.classList.contains('select-col')).map((c) => c.textContent));
 const runsAsked = () => fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes('/run'));
 /** The page's own status line (the range, or that it is loading); the export has a status line of its own. */
 const rangeLine = () => document.querySelector('.report-range') as HTMLElement;
@@ -99,11 +100,11 @@ describe('on a desktop', () => {
     renderApp(<App />, '/reports/rp1');
     const table = await screen.findByRole('table', { name: 'Open work orders by machine' });
     expect(table.parentElement).toHaveClass('report-scroll');
-    const heads = within(table).getAllByRole('columnheader');
+    const heads = within(table).getAllByRole('columnheader').filter((h) => !h.classList.contains('select-col'));
     expect(heads.map((h) => [h.textContent, h.getAttribute('scope')])).toEqual([['Open', 'col'], ['Title', 'col'], ['Due', 'col'], ['Cost', 'col']]);
     const group = within(table).getByRole('rowheader', { name: 'JD 8245R 3 records' });
     expect(group).toHaveAttribute('scope', 'rowgroup');
-    expect(group).toHaveAttribute('colspan', '4');
+    expect(group).toHaveAttribute('colspan', '5');
     expect(group.closest('tr')).toHaveClass('group-row');
     const total = within(table).getByRole('rowheader', { name: 'Total for JD 8245R' });
     expect(total).toHaveAttribute('scope', 'row');
@@ -111,7 +112,7 @@ describe('on a desktop', () => {
     expect(total.closest('tbody')).toBe(group.closest('tbody'));
     expect(within(table).getByRole('rowheader', { name: 'Total' }).closest('tfoot')).not.toBeNull();
     // A record's first cell opens it, and the same name twice on a page is told apart by the record's number.
-    expect(within(table).getAllByRole('row')[2]!.querySelector('td')).toContainElement(screen.getByRole('link', { name: 'Open Belt' }));
+    expect(within(table).getAllByRole('row')[2]!.querySelector('td:not(.select-col)')).toContainElement(screen.getByRole('link', { name: 'Open Belt' }));
   });
 
   test('a report with no grouping and no totals: its records under the headings, with no group or total lines', async () => {
