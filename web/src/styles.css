@@ -537,6 +537,8 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .report-table thead th { font-weight: 600; background: var(--ground); border-bottom: 2px solid var(--ink); }
 .report-table tbody tr:hover td { background: var(--tint); }
 .report-table .open-col { width: 56px; min-width: 56px; vertical-align: middle; }
+/* The Total label sits under the Open column and must not widen it. */
+.report-table .total-head { min-width: 56px; }
 .report-table td.open-col a { display: inline-flex; align-items: center; justify-content: center; min-width: 48px; min-height: var(--tap); color: var(--link); font-weight: 500; }
 .report-table .group-row th { max-width: none; padding-top: 16px; font-weight: 600; background: var(--ground); }
 .report-table .group-count { margin-left: 8px; font-weight: 400; color: var(--muted); }
