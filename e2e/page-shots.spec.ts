@@ -1,7 +1,7 @@
 // Pictures of the pages people use most, for looking a change over. Not part of the suite: run it by itself with
 // `PAGE_SHOTS=1 npx playwright test page-shots --project=desktop`; the pictures land in test-results/page-shots.
 import { expect, test, type Page } from '@playwright/test';
-import { newApp, signUp } from './steps.ts';
+import { jobs, newApp, signUp } from './steps.ts';
 
 test.skip(!process.env.PAGE_SHOTS, 'run with PAGE_SHOTS=1 to make the pictures');
 
@@ -73,4 +73,27 @@ test('a report with two filters on, on a phone with the Filters disclosure open'
   await signUp(page, request, info, 'Example Farm');
   await filteredReport(page, true);
   await shot(page, 'report-filtered-360');
+});
+
+test('a table with three rows ticked, and the dialog that changes a field on them, at a desk', async ({ page, request }, info) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await jobs(page, request, info);
+  for (const name of ['Alpha', 'Bravo', 'Charlie']) await page.getByRole('checkbox', { name: `Select ${name}` }).click();
+  await expect(page.getByText('3 selected')).toBeVisible();
+  await shot(page, 'grid-ticked');
+  await page.getByRole('button', { name: 'Change a field' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Change a field' });
+  await dialog.getByLabel('Field to change').selectOption({ label: 'Notes' });
+  await dialog.getByLabel('New value for Notes').fill('Checked');
+  await shot(page, 'grid-change-field');
+});
+
+test('a table\'s list with two rows ticked, on a phone', async ({ page, request }, info) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 360, height: 740 });
+  await jobs(page, request, info);
+  for (const name of ['Alpha', 'Charlie']) await page.getByRole('checkbox', { name: `Select ${name}` }).click();
+  await expect(page.getByText('2 selected')).toBeVisible();
+  await shot(page, 'list-ticked-360');
 });

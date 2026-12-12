@@ -181,3 +181,30 @@ export function reportLink(page: Page, name: string): Locator {
   return main.getByRole('link', { name: `Open ${name}`, exact: true })
     .or(main.getByRole('article', { name, exact: true }).getByRole('link', { name, exact: true }));
 }
+
+/** Signs up, makes the table Jobs with a Title and Notes, and gives it three records: Alpha, Bravo and Charlie. Ends on the table's page. */
+export async function jobs(page: Page, request: APIRequestContext, info: TestInfo) {
+  await signUp(page, request, info);
+  await newApp(page, info, 'Shop');
+  await openBuild(page);
+  await page.getByRole('button', { name: 'New table' }).click();
+  await page.getByLabel('Table name').fill('Jobs');
+  await page.getByRole('button', { name: 'Create' }).click();
+  await editFields(page, 'Jobs');
+  for (const name of ['Title', 'Notes']) {
+    await page.getByRole('button', { name: 'Add field' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Add field' });
+    await dialog.getByLabel('Field name').fill(name);
+    await dialog.getByLabel('Kind').selectOption({ label: 'Text' });
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(dialog).toBeHidden();
+  }
+  for (const title of ['Alpha', 'Bravo', 'Charlie']) {
+    await page.getByRole('button', { name: 'New record' }).click();
+    await expect(page).toHaveURL(/\/tables\/[^/]+\/records\/new$/);
+    await page.getByLabel('Title', { exact: true }).fill(title);
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page).toHaveURL(/\/tables\/[^/]+$/);
+  }
+  await expect(page.getByRole('checkbox', { name: 'Select Charlie' })).toBeVisible();
+}

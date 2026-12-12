@@ -385,7 +385,7 @@ test('loads named by their ticket: choosing the field records are named by', asy
   await menu.getByRole('button', { name: 'Close' }).click();
   if (isPhone(info)) {
     // On a phone the pinned first column is the record name.
-    await expect(page.getByRole('columnheader').first()).toHaveText(/^Ticket/);
+    await expect(page.getByRole('columnheader').nth(1)).toHaveText(/^Ticket/);
     await expect(inMain(page).getByRole('link', { name: 'Open record 1' })).toHaveText('T-100');
     await expect(inMain(page).getByRole('link', { name: 'Open record 2' })).toHaveText('T-101');
     await expectNoSidewaysScroll(page, info);
@@ -583,7 +583,7 @@ test('formulas: service due dates, work order totals, and loads named by date an
   await expect(page).toHaveURL(/\/tables\/[^/]+$/);
   if (isPhone(info)) {
     // (e) The pinned first column is the formula, and it reads date and ticket.
-    await expect(page.getByRole('columnheader').first()).toHaveText(/^Name/);
+    await expect(page.getByRole('columnheader').nth(1)).toHaveText(/^Name/);
     await expect(inMain(page).getByRole('link', { name: 'Open record 1' })).toHaveText('2026-10-01 T-100');
     await expect(page.getByRole('row').nth(1).getByRole('cell', { name: '50000', exact: true })).toBeVisible();
     // The name wraps at its space, never at the hyphen inside the ticket: T-100 is on one line.
@@ -2178,8 +2178,8 @@ test.describe(() => {
     await expect(page.getByRole('heading', { level: 1, name: 'Work orders' })).toBeVisible();
     if (isPhone(info)) await expect(page.locator('.record-cards > li')).toHaveCount(2);
     else {
-      // The first heading is the record's Open link's own column.
-      await expect(page.getByRole('table').getByRole('columnheader')).toHaveText(['Open', 'Title', 'Status', 'Due']);
+      // The first heading is the tick boxes' column (no text), then the record's Open link's own column.
+      await expect(page.getByRole('table').getByRole('columnheader')).toHaveText(['', 'Open', 'Title', 'Status', 'Due']);
       await expect(page.getByRole('table').locator('tbody tr')).toHaveText([/Hydraulic leak/, /Replace filter/]);
     }
     await expect(page.locator('.report-totals-block')).toContainText('2 records');
@@ -3106,16 +3106,16 @@ test.describe(() => {
       const wheat = inMain(page).getByRole('link', { name: 'Open Wheat', exact: true });
       for (const [field, value] of [['Tons harvested', '200'], ['Tons on hand', '200']]) await expect(wheat.locator(`dt:text-is("${field}") + dd`)).toHaveText(value!);
     } else {
-      // Name, Tons harvested, Tons sold and Tons on hand, after the cell that opens the record.
-      await expect(page.getByRole('row', { name: /Wheat/ }).getByRole('cell')).toHaveText(['Open', 'Wheat', '200', '', '200']);
+      // Name, Tons harvested, Tons sold and Tons on hand, after the tick box and the cell that opens the record.
+      await expect(page.getByRole('row', { name: /Wheat/ }).getByRole('cell')).toHaveText(['', 'Open', 'Wheat', '200', '', '200']);
     }
     await openReport(page, info, app.url, 'Harvest by farm unit');
     if (isPhone(info)) {
       const typed = inMain(page).getByRole('link', { name: `Open ${today}`, exact: true });
       for (const [field, value] of [['Crop', 'Wheat'], ['Tons', '63.6']]) await expect(typed.locator(`dt:text-is("${field}") + dd`)).toHaveText(value!);
     } else {
-      // Date, Crop, Tons and Notes, after the cell that opens the record.
-      await expect(page.getByRole('row', { name: new RegExp(today) }).getByRole('cell')).toHaveText(['Open', today, 'Wheat', '63.6', '']);
+      // Date, Crop, Tons and Notes, after the tick box and the cell that opens the record.
+      await expect(page.getByRole('row', { name: new RegExp(today) }).getByRole('cell')).toHaveText(['', 'Open', today, 'Wheat', '63.6', '']);
     }
     // The harvest carries its unit's acres and its own tons per acre, to three decimal places.
     await inMain(page).getByRole('link', { name: `Open ${today}`, exact: true }).click();
