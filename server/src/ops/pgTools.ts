@@ -111,8 +111,12 @@ async function run(command: Command, name: string, password: string | null, io: 
     throw new Error(`${name} failed: ${words}`);
   }
   if (drained) throw new Error(`${name}'s output could not be written: ${(drained as Error).message}`);
-  if (fed) throw new Error(`${name}'s input could not be read: ${(fed as Error).message}`);
+  // A tool that exited 0 took all the input it wanted: closing its end before the last bytes were handed over is not a failure.
+  if (fed && !PIPE_CLOSED.has((fed as NodeJS.ErrnoException).code ?? '')) throw new Error(`${name}'s input could not be read: ${(fed as Error).message}`);
 }
+
+/** What a pipe says when the reader at its far end has closed it. */
+const PIPE_CLOSED = new Set(['ERR_STREAM_PREMATURE_CLOSE', 'EPIPE']);
 
 export function redact(text: string, password: string | null): string {
   if (!password) return text;

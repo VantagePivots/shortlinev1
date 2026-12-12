@@ -1663,7 +1663,8 @@ test.describe(() => {
     await shot(page, info, 'home-tiles');
 
     // A tile's name opens its report, a tile's record its record; the plain list under the tiles does not repeat a report that is a tile.
-    await expect(page.getByRole('region', { name: 'Reports' }).getByRole('link', { name: 'Open Loads by month' })).toHaveCount(1);
+    await expect(page.getByRole('region', { name: 'Reports' }).getByRole('link', { name: 'Open Loads by month' })).toHaveCount(0);
+    await expect(page.getByRole('article', { name: 'Loads by month' }).getByRole('link', { name: 'Loads by month', exact: true })).toBeVisible();
     await press(info, list.getByRole('link', { name: /Seat cushion/ }));
     await expect(page.getByLabel('Title', { exact: true })).toHaveValue('Seat cushion');
     await page.goBack();
@@ -3031,7 +3032,7 @@ test.describe(() => {
     await page.goto(app.url);
     await press(info, inMain(page).getByRole('link', { name: 'Fill in New work order' }));
     await expect(page.getByRole('heading', { name: 'New work order' })).toBeVisible();
-    expect(await page.locator('.form-fill [data-field-id] .field-label').allTextContents()).toEqual(['Equipment', 'Title', 'Assigned to', 'Due', 'Cost', 'Notes']);
+    expect(await page.locator('.form-fill [data-field-id] .field-label').allTextContents()).toEqual(['Work order no.', 'Equipment', 'Title', 'Assigned to', 'Due', 'Cost', 'Notes']);
     await expect(page.getByLabel('Status', { exact: true })).toHaveCount(0);
     await pick(page, info, 'Equipment', 'Kubota M7');
     await page.getByLabel('Title', { exact: true }).fill('Grease the loader pins');
