@@ -497,9 +497,9 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .report-page .button, .report-page button { min-height: var(--tap); font-size: 16px; }
 /* The filter bar above a report's result: boxes on the ground, one row that wraps on a desk, a disclosure on a phone. */
 .report-filters { margin: 0 0 12px; }
-.filters-body { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; }
+.filters-body { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; padding: 12px 16px; background: var(--paper); border: 1px solid var(--rule); border-radius: 8px; box-shadow: var(--lift); }
 .filters-toggle { width: 100%; text-align: left; }
-.filters-dates { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.filters-dates { display: flex; flex: 1 0 100%; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; margin: 0; padding: 0; border: 0; min-width: 0; }
 .filters-dates > legend { float: left; width: 100%; padding: 0; margin: 0 0 4px; font-weight: 500; }
 .filters-field { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .filters-field > span { font-weight: 500; }
@@ -516,6 +516,7 @@ fieldset.design-part { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .print-filtered { margin: 0 0 8px; font-weight: 600; }
 @media (max-width: 639px) {
   .filters-body { flex-direction: column; align-items: stretch; margin-top: 8px; }
+  .filters-dates { flex: none; }
   .filters-list { position: static; max-width: none; margin-top: 4px; }
   .filters-pick > button, .filters-more > button, .filters-clear { width: 100%; text-align: left; }
   .filters-field input, .filters-field select { width: 100%; }
